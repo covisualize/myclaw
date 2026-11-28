@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MyClaw — Personal AI Control Plane</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-logo">🦞</div>
+          <div>
+            <h1 id="agentNameHeading">MyClaw</h1>
+            <div class="subtitle" id="modelBadge">connecting…</div>
+          </div>
+        </div>
+
+        <nav class="nav-tabs">
+          <button class="nav-btn active" data-tab="chat">💬 Assistant Chat</button>
+          <button class="nav-btn" data-tab="memory">🧠 Memory &amp; FTS Recall</button>
+          <button class="nav-btn" data-tab="skills">⚡ Self-Improving Skills</button>
+          <button class="nav-btn" data-tab="automations">⏰ Cron &amp; Subagents</button>
+          <button class="nav-btn" data-tab="channels">📡 Channels &amp; Tools</button>
+        </nav>
+
+        <div class="sessions-header">
+          <span>Conversations</span>
+          <button id="newSessionBtn" class="btn-mini">+ New</button>
+        </div>
+        <div id="sessionList" class="session-list"></div>
+
+        <div class="sidebar-footer">
+          <span class="status-dot" id="wsDot"></span>
+          <span id="wsStatusText">Connecting…</span>
+        </div>
+      </aside>
+
+      <main class="main-panel">
+        <!-- Pending Operator Approvals Banner -->
+        <div id="approvalBanner" class="approval-banner hidden"></div>
+
+        <!-- TAB: CHAT -->
+        <section id="tab-chat" class="tab-view active">
+          <header class="view-header">
+            <div>
+              <h2 id="activeSessionTitle">Personal Assistant</h2>
+              <p class="muted" id="activeSessionMeta">SQLite WAL + FTS5 · Byte-stable System Prompt</p>
+            </div>
+            <div class="quick-actions">
+              <button class="chip-btn" data-prompt="!exec uname -a">Probe Host</button>
+              <button class="chip-btn" data-prompt="!exec touch approval-demo.txt">Test Approval Gate</button>
+              <button class="chip-btn" data-prompt="/status">/status</button>
+              <button class="chip-btn" data-prompt="/skills">/skills</button>
+            </div>
+          </header>
+
+          <div id="chatMessages" class="chat-messages"></div>
+          <div id="liveActivity" class="live-activity hidden"></div>
+
+          <form id="chatForm" class="chat-composer">
+            <textarea
+              id="chatInput"
+              rows="2"
+              placeholder="Message MyClaw… (try /help, !remember …, !search …, !subagent …, or natural language)"
+            ></textarea>
+            <button type="submit" class="btn-primary">Send</button>
+          </form>
+        </section>
+
+        <!-- TAB: MEMORY & FTS5 RECALL -->
+        <section id="tab-memory" class="tab-view">
+          <header class="view-header">
+            <div>
+              <h2>SQLite FTS5 Memory &amp; Cross-Session Recall</h2>
+              <p class="muted">Full-text BM25 search across curated memories and every past conversation transcript.</p>
+            </div>
+          </header>
+
+          <div class="panel-grid">
+            <div class="card">
+              <h3>FTS5 Unified Search</h3>
+              <div class="inline-form">
+                <input id="ftsQueryInput" type="text" placeholder="Search transcripts &amp; memories…" />
+                <button id="ftsSearchBtn" class="btn-primary">Search</button>
+              </div>
+              <div id="ftsResults" class="list-stack"></div>
+            </div>
+
+            <div class="card">
+              <h3>Store Curated Memory</h3>
+              <form id="memoryForm" class="stack-form">
+                <div class="row-2">
+                  <input id="memCategory" type="text" value="preference" placeholder="Category" required />
+                  <select id="memImportance">
+                    <option value="5">★5 Critical</option>
+                    <option value="4" selected>★4 High</option>
+                    <option value="3">★3 Normal</option>
+                    <option value="2">★2 Low</option>
+                  </select>
+                </div>
+                <textarea id="memContent" rows="2" placeholder="Fact or preference to remember…" required></textarea>
+                <button type="submit" class="btn-primary">Save to SQLite</button>
+              </form>
+              <h4 style="margin-top: 1rem">Stored Memories</h4>
+              <div id="memoriesList" class="list-stack"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: SELF-IMPROVING SKILLS & SOUL -->
+        <section id="tab-skills" class="tab-view">
+          <header class="view-header">
+            <div>
+              <h2>Self-Improving Skills &amp; SOUL.md</h2>
+              <p class="muted">agentskills.io-compatible playbooks learned and refined across sessions.</p>
+            </div>
+          </header>
+
+          <div class="panel-grid">
+            <div class="card">
+              <h3>Installed &amp; Learned Skills</h3>
+              <div id="skillsList" class="list-stack"></div>
+              <hr class="sep" />
+              <h4>Create / Update Skill</h4>
+              <form id="skillForm" class="stack-form">
+                <input id="skillName" type="text" placeholder="skill-slug (e.g. pr-triage)" required />
+                <input id="skillDesc" type="text" placeholder="When &amp; how to use this skill" required />
+                <textarea id="skillBody" rows="4" placeholder="# Steps&#10;1. …" required></textarea>
+                <button type="submit" class="btn-primary">Save SKILL.md</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <h3>Workspace SOUL.md</h3>
+              <p class="muted small">Loaded once per session so prompt cache bytes never mutate mid-conversation.</p>
+              <textarea id="soulEditor" rows="14" class="mono-editor"></textarea>
+              <button id="saveSoulBtn" class="btn-primary" style="margin-top: 0.6rem">Save SOUL.md</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: CRON & SUBAGENTS -->
+        <section id="tab-automations" class="tab-view">
+          <header class="view-header">
+            <div>
+              <h2>Scheduled Cron Automations &amp; Subagent Runs</h2>
+              <p class="muted">Unattended recurring routines (`@every` or 5-field cron) + isolated parallel subagents.</p>
+            </div>
+          </header>
+
+          <div class="panel-grid">
+            <div class="card">
+              <h3>Create Cron Job</h3>
+              <form id="cronForm" class="stack-form">
+                <div class="row-2">
+                  <input id="cronName" type="text" placeholder="Daily Briefing" required />
+                  <input id="cronSchedule" type="text" value="@every 30m" placeholder="@every 30m or 0 9 * * *" required />
+                </div>
+                <div class="row-2">
+                  <select id="cronChannel">
+                    <option value="webchat">Deliver: Web Control UI</option>
+                    <option value="telegram">Deliver: Telegram</option>
+                    <option value="discord">Deliver: Discord</option>
+                    <option value="slack">Deliver: Slack</option>
+                    <option value="whatsapp">Deliver: WhatsApp</option>
+                  </select>
+                  <input id="cronTarget" type="text" value="default" placeholder="Channel peer/chat ID" />
+                </div>
+                <textarea id="cronPrompt" rows="2" placeholder="Prompt to run on schedule…" required></textarea>
+                <button type="submit" class="btn-primary">Create Automation</button>
+              </form>
+              <h4 style="margin-top: 1rem">Active &amp; Saved Jobs</h4>
+              <div id="cronList" class="list-stack"></div>
+            </div>
+
+            <div class="card">
+              <h3>Delegate Parallel Subagent</h3>
+              <form id="subagentForm" class="stack-form">
+                <input id="subRole" type="text" value="Workspace Researcher" placeholder="Role title" required />
+                <textarea id="subTask" rows="2" placeholder="!ls" required></textarea>
+                <button type="submit" class="btn-primary">Spawn Subagent</button>
+              </form>
+              <h4 style="margin-top: 1rem">Subagent Run Ledger</h4>
+              <div id="subagentsList" class="list-stack"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: CHANNELS, TOOLS & MCP -->
+        <section id="tab-channels" class="tab-view">
+          <header class="view-header">
+            <div>
+              <h2>Messaging Channels, Core Tools &amp; MCP Servers</h2>
+              <p class="muted">Transport-only channel adapters + deterministically ordered model tool schemas.</p>
+            </div>
+          </header>
+
+          <div class="panel-grid">
+            <div class="card">
+              <h3>Messaging Transports</h3>
+              <div id="channelsList" class="list-stack"></div>
+              <h4 style="margin-top: 1rem">Approval Allowlist Prefixes</h4>
+              <div id="approvalRulesList" class="list-stack"></div>
+            </div>
+
+            <div class="card">
+              <h3>Active Tool Surface &amp; MCP Servers</h3>
+              <div id="mcpList" class="list-stack"></div>
+              <h4 style="margin-top: 1rem">Registered Model Tools</h4>
+              <div id="toolsList" class="list-stack"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

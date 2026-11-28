@@ -1,0 +1,38 @@
+{
+  "name": "myclaw",
+  "version": "0.1.0",
+  "description": "Personal AI assistant & multi-channel control-plane gateway built from REA evidence on shipped OpenClaw",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "myclaw": "./bin/myclaw.mjs"
+  },
+  "myclaw": {
+    "schemaVersions": {
+      "state": 1
+    },
+    "protocolVersion": 1
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && mkdir -p dist/ui && cp -r src/ui/public dist/ui/public",
+    "dev": "tsx src/cli/main.ts",
+    "gateway": "tsx src/cli/main.ts gateway",
+    "chat": "tsx src/cli/main.ts chat",
+    "doctor": "tsx src/cli/main.ts doctor",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "@types/ws": "^8.5.14",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.8"
+  }
+}
