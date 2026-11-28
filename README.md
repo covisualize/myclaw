@@ -1,35 +1,42 @@
-# 🦞 MyClaw — Personal AI Assistant & Control Plane
+# 🦞 MyClaw — Personal AI Agent (Android App + Multi-Channel Gateway)
 
-A clean, standalone TypeScript / Node 22+ personal AI agent and multi-channel control-plane gateway built from **REA (`reverse-engineer-anything`)** static & exposure evidence on shipped `openclaw@2026.11.11`.
+A standalone **Android personal AI assistant (`android/`)** and **TypeScript multi-channel control-plane Gateway (`src/`)**, architected from **REA (`reverse-engineer-anything`)** static & exposure evidence.
 
-## Highlights
+---
 
-- **CLI / TUI + Web Control UI Dashboard**: Interactive terminal REPL (`myclaw chat`), one-shot prompts (`myclaw ask`), and a live WebSocket Control UI (`myclaw gateway`) at `http://127.0.0.1:18789`.
-- **SQLite WAL + FTS5 Recall**: Built on Node 22's native `node:sqlite` (`DatabaseSync`) with synchronous `BEGIN IMMEDIATE` write sections, FTS5 BM25 session search (`messages_fts`), and curated memory (`memories_fts`).
-- **Self-Improving Skills & Byte-Stable Prompt Cache**: `agentskills.io`-compatible `SKILL.md` discovery, creation, and patching (`skill_manage`), while freezing per-session system prompt bytes and sorting tool schemas deterministically so cloud LLM prefix caches stay warm.
-- **Cross-Surface Operator Approvals**: Smart read-only vs side-effecting command classification (`ApprovalManager`) resolvable interactively from the TUI, Web Control UI banner, or `/approve <id>` across messaging channels, with persisted allowlist prefixes in SQLite.
-- **Transport-Only Messaging Gateway**: Central `ChannelRouter` + pure protocol adapters for **Telegram** (Bot API long-polling + inline keyboards), **Discord** (Gateway v10 WS + REST), **Slack** (HMAC-SHA256 Events webhook + Web API), **WhatsApp Cloud** (hub challenge + HMAC webhook + Graph API), and **WebChat**.
-- **Core Tools, MCP, Cron & Subagents**: Workspace-safe file tools, SSRF-guarded `web_fetch` + `web_search`, built-in `stdio` & `http` **MCP Client** (`mcp__<server>__<tool>`), 5-field/`@every` **Cron Scheduler**, and parallel **Subagent Delegation** with shared iteration budgets.
+## 📱 Install on Your Android Phone
 
-## Quick Start
+1. Open the **[Latest GitHub Release](../../releases/latest)** on your Android phone.
+2. Download **`MyClaw-Android-v0.1.0.apk`** and tap to install (allow *"Install unknown apps"* for your browser if prompted).
+3. Launch **MyClaw** — it works **100% on-device immediately** in zero-key offline mode, or open the **Settings** tab to add your encrypted API key (**Anthropic**, **OpenAI**, **Google Gemini**, **OpenRouter**, or **Ollama LAN**) or connect to a remote **MyClaw Gateway** over WebSocket (`ws://` / `wss://`).
+
+### Android App Capabilities (`android/`)
+- **Hybrid Execution Engine**:
+  - **On-Device Agent Mode**: Runs the full conversation & tool-calling loop natively on your phone (`OnDeviceAgentRunner.kt`) with byte-stable per-session system prompts (`cache_control: {"type": "ephemeral"}` on Anthropic) and deterministically sorted tool schemas.
+  - **Gateway Bridge Mode**: Live WebSocket sync (`GatewaySyncClient.kt`) to your self-hosted MyClaw Gateway, including **approving or denying remote server shell commands directly from your phone**.
+- **On-Device SQLite WAL + FTS4 Recall (`MyClawDatabase.kt`)**: Full-text search across past phone conversations (`messages_fts`) and curated memories (`memories_fts`) using synchronous SQLite transactions.
+- **Self-Improving Skills & `SOUL.md` (`PhoneSkillManager.kt`)**: `agentskills.io`-compatible `SKILL.md` playbooks created and refined directly on your device.
+- **13 Phone-Native & Agent Tools (`PhoneToolRegistry.kt`)**: `device_status` (battery/network/SDK), `memory_store`, `memory_recall`, `session_search`, `skill_manage`, `file_list`, `file_read`, `file_write` (approval-gated), `clipboard_write` (approval-gated), `web_fetch` (SSRF-guarded), `web_search` (Brave / DuckDuckGo), `cron_manage`, `delegate_subagent`, plus remote HTTP **MCP** tools (`mcp__remote__*`).
+- **WorkManager Cron Automations & Parallel Subagents (`PhoneCronScheduler.kt`)**: Periodic background routines via Android `WorkManager` delivering native notifications, plus parallel coroutine subagents sharing an `IterationBudget`.
+- **Voice, TTS & Android Share Sheet (`MainActivity.kt`)**: Tap the mic to speak prompts, toggle Text-to-Speech read-aloud, or **Share** any URL/text from Chrome or other apps straight into MyClaw.
+- **Keystore Encryption (`SecureSettingsStore.kt`)**: API keys are stored in Android `EncryptedSharedPreferences` (`AES256_GCM` / `AES256_SIV`).
+
+### Build Android APK from Source
+```bash
+cd android
+gradle :app:testReleaseUnitTest :app:assembleRelease
+```
+
+---
+
+## 🖥️ TypeScript Gateway, CLI & Web Control UI (`src/`)
 
 ```bash
 npm install
 npm run build
 
-# Initialize config.json, SQLite DB, SOUL.md, and starter skills
 ./bin/myclaw.mjs onboard
-
-# Validate or migrate configuration & state
 ./bin/myclaw.mjs doctor --fix
-
-# Start interactive terminal TUI
-./bin/myclaw.mjs chat
-
-# Start HTTP + WebSocket Gateway & Web Control UI (default port 18789)
-./bin/myclaw.mjs gateway
+./bin/myclaw.mjs chat      # Interactive terminal TUI
+./bin/myclaw.mjs gateway   # HTTP/WS Gateway + Web Control UI (port 18789)
 ```
-
-## Model Providers
-
-Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `OPENROUTER_API_KEY` in your environment (never stored in `config.json`), or switch per-session with `/model anthropic:claude-sonnet-4-20250514`, `/model openai:gpt-4o`, or `/model ollama:llama3.2`. When no cloud key is present, MyClaw runs in its built-in zero-key `local` mode so every tool, channel, memory, skill, subagent, and cron workflow works offline out of the box.

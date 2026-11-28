@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stylized Coral Claw Emblem -->
+    <path
+        android:fillColor="#FF5A36"
+        android:pathData="M54,28 C39,28 29,39 29,53 C29,67 40,78 54,78 C67,78 77,69 78,57 L64,57 C63,63 59,66 54,66 C47,66 42,60 42,53 C42,46 47,40 54,40 C58,40 61,42 63,45 L77,42 C73,33 64,28 54,28 Z" />
+    <path
+        android:fillColor="#FF8A65"
+        android:pathData="M62,48 L82,38 L76,53 L83,66 L62,56 Z" />
+</vector>
