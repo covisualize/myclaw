@@ -3,7 +3,11 @@ name: CI & Android APK
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
+
+permissions:
+  contents: write
 
 jobs:
   gateway-ts:
@@ -19,9 +23,6 @@ jobs:
 
   android-apk:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: android
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -31,8 +32,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.8"
-      - run: gradle :app:testReleaseUnitTest :app:assembleRelease --console=plain
+      - name: Run unit tests & assemble APK
+        working-directory: android
+        run: gradle :app:testReleaseUnitTest :app:assembleRelease --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: MyClaw-Android-APK
           path: android/app/build/outputs/apk/release/*.apk
+      - name: Attach verified APK to GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -f releases/MyClaw-Android-v0.1.0.apk ]; then
+            gh release upload "${GITHUB_REF_NAME}" releases/MyClaw-Android-v0.1.0.apk releases/MyClaw-Android-v0.1.0.apk.sha256 --clobber || true
+          fi

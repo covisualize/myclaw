@@ -6,8 +6,8 @@ A standalone **Android personal AI assistant (`android/`)** and **TypeScript mul
 
 ## 📱 Install on Your Android Phone
 
-1. Open the **[Latest GitHub Release](../../releases/latest)** on your Android phone.
-2. Download **`MyClaw-Android-v0.1.0.apk`** and tap to install (allow *"Install unknown apps"* for your browser if prompted).
+1. **Direct Phone Download:** Tap **[Download MyClaw-Android-v0.1.0.apk (7.8 MB)](https://github.com/covisualize/myclaw/raw/v0.1.0/releases/MyClaw-Android-v0.1.0.apk)** (or open the **[v0.1.0 Release](https://github.com/covisualize/myclaw/releases/tag/v0.1.0)**) on your Android phone.
+2. Tap the downloaded APK to install (enable *"Install unknown apps"* for your browser if prompted). SHA-256: `1e8092b3d56c1b30a9ef23ebb9986a7cdb35abc54e8cae3cfeac4abef8ce721f`.
 3. Launch **MyClaw** — it works **100% on-device immediately** in zero-key offline mode, or open the **Settings** tab to add your encrypted API key (**Anthropic**, **OpenAI**, **Google Gemini**, **OpenRouter**, or **Ollama LAN**) or connect to a remote **MyClaw Gateway** over WebSocket (`ws://` / `wss://`).
 
 ### Android App Capabilities (`android/`)
