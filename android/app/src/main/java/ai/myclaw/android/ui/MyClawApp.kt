@@ -33,18 +33,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -160,7 +160,7 @@ fun MyClawApp(
                     },
                     actions = {
                         IconButton(onClick = { showSessionsSheet = true }) {
-                            Icon(Icons.Default.Forum, contentDescription = "Sessions")
+                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Sessions")
                         }
                         IconButton(onClick = { vm.createNewSession() }) {
                             Icon(Icons.Default.Add, contentDescription = "New Session")
@@ -173,25 +173,25 @@ fun MyClawApp(
                     NavigationBarItem(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        icon = { Icon(Icons.Default.Chat, contentDescription = null) },
+                        icon = { Icon(Icons.Default.Email, contentDescription = null) },
                         label = { Text("Chat") }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        icon = { Icon(Icons.Default.Memory, contentDescription = null) },
+                        icon = { Icon(Icons.Default.Info, contentDescription = null) },
                         label = { Text("Memory") }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
-                        icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                        icon = { Icon(Icons.Default.Star, contentDescription = null) },
                         label = { Text("Skills") }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 3,
                         onClick = { selectedTab = 3 },
-                        icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+                        icon = { Icon(Icons.Default.DateRange, contentDescription = null) },
                         label = { Text("Automate") }
                     )
                     NavigationBarItem(
@@ -448,7 +448,7 @@ private fun ChatTab(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onVoiceClick) {
-                Icon(Icons.Default.Mic, contentDescription = "Voice Input", tint = MaterialTheme.colorScheme.primary)
+                Text("🎙", fontSize = 18.sp)
             }
             OutlinedTextField(
                 value = draft,
