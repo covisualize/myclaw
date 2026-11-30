@@ -33,6 +33,10 @@ class SecureSettingsStore(context: Context) {
         get() = prefs.getString("model_name", "gpt-4o-mini") ?: "gpt-4o-mini"
         set(value) = prefs.edit().putString("model_name", value.trim().ifBlank { "gpt-4o-mini" }).apply()
 
+    fun selectChatModel(provider: ProviderKind, model: String) {
+        prefs.edit().putString("provider_kind", provider.id).putString("model_name", model).apply()
+    }
+
     var anthropicApiKey: String
         get() = prefs.getString("anthropic_api_key", "") ?: ""
         set(value) = prefs.edit().putString("anthropic_api_key", value.trim()).apply()
@@ -68,6 +72,8 @@ class SecureSettingsStore(context: Context) {
     var ollamaBaseUrl: String
         get() = prefs.getString("ollama_base_url", "http://192.168.1.10:11434/v1") ?: "http://192.168.1.10:11434/v1"
         set(value) = prefs.edit().putString("ollama_base_url", value.trim()).apply()
+
+    fun hasConfiguredOllamaLan(): Boolean = prefs.contains("ollama_base_url") && ollamaBaseUrl.isNotBlank()
 
     var ollamaCloudApiKey: String
         get() = prefs.getString("ollama_cloud_api_key", "") ?: ""

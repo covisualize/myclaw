@@ -7,6 +7,8 @@ import ai.myclaw.android.auth.SubscriptionAuthManager
 import ai.myclaw.android.model.ApprovalDecision
 import ai.myclaw.android.model.AuthMode
 import ai.myclaw.android.model.ChatMessage
+import ai.myclaw.android.model.ChatModelPicker
+import ai.myclaw.android.model.ChatModelOption
 import ai.myclaw.android.model.CronJobRecord
 import ai.myclaw.android.model.EngineMode
 import ai.myclaw.android.model.LicenseNotice
@@ -50,6 +52,7 @@ data class UiSnapshot(
     val engineMode: EngineMode = EngineMode.ON_DEVICE,
     val activeProvider: ProviderKind = ProviderKind.AUTO,
     val activeModelId: String = "",
+    val chatModelPicker: ChatModelPicker? = null,
     val activeModelLabel: String = "local:local-on-device",
     val sessions: List<SessionRecord> = emptyList(),
     val activeSessionId: String = "",
@@ -81,6 +84,7 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
 
     val gatewayConnected: StateFlow<Boolean> = container.gatewayClient.connected
     val gatewayStatus: StateFlow<String> = container.gatewayClient.statusDetail
+    val remoteModelPicker: StateFlow<ChatModelPicker?> = container.gatewayClient.modelPicker
     val remoteMessages: StateFlow<List<ChatMessage>> = container.gatewayClient.remoteMessages
 
     var onSpeakReply: ((String) -> Unit)? = null
@@ -120,6 +124,7 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
                 engineMode = container.settings.engineMode,
                 activeProvider = container.settings.providerKind,
                 activeModelId = container.settings.modelName,
+                chatModelPicker = localModelPicker(),
                 activeModelLabel = container.llm.resolveActiveLabel(),
                 sessions = sessions,
                 activeSessionId = chosenId,
@@ -147,13 +152,56 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
         refreshAll(selectSessionId = id)
     }
 
+    private fun localModelPicker(): ChatModelPicker {
+        val settings = container.settings
+        val endpoint = container.llm.resolveEndpoint()
+        val choices = ProviderKind.entries.filter { provider ->
+            when (provider) {
+                ProviderKind.AUTO -> false
+                ProviderKind.LOCAL -> true
+                ProviderKind.OLLAMA -> if (settings.getAuthMode(provider) == AuthMode.SUBSCRIPTION)
+                    settings.hasSubscriptionCredential(provider)
+                else provider == endpoint.kind || settings.hasConfiguredOllamaLan()
+                else -> if (settings.getAuthMode(provider) == AuthMode.SUBSCRIPTION)
+                    settings.hasSubscriptionCredential(provider) else settings.hasApiKeyCredential(provider)
+            }
+        }.flatMap { provider ->
+            val models = provider.recommendedModels(settings.getAuthMode(provider))
+            val withCurrent = if (provider == endpoint.kind) listOf(endpoint.model) + models else models
+            withCurrent.distinct().map { model ->
+                val label = if (provider == ProviderKind.LOCAL) "Offline helper (no LLM)" else "$model · ${provider.label}"
+                ChatModelOption(model, label, provider)
+            }
+        }
+        val label = choices.firstOrNull { it.provider == endpoint.kind && it.id == endpoint.model }?.label
+            ?: "${endpoint.model} · ${endpoint.kind.label}"
+        return ChatModelPicker(endpoint.model, label, choices)
+    }
+
+    fun selectChatModel(option: ChatModelOption) {
+        if (container.settings.engineMode == EngineMode.GATEWAY_BRIDGE) {
+            container.gatewayClient.selectModel(option.id)
+            return
+        }
+        if (_ui.value.isBusy || option !in localModelPicker().options) return
+        val provider = option.provider ?: return
+        container.settings.selectChatModel(provider, option.id)
+        _ui.value = _ui.value.copy(
+            chatModelPicker = localModelPicker(),
+            activeProvider = provider,
+            activeModelId = option.id,
+            activeModelLabel = container.llm.resolveActiveLabel()
+        )
+    }
+
     fun sendUserMessage(text: String): Boolean {
         val clean = text.trim()
         if (clean.isEmpty()) return false
 
         if (container.settings.engineMode == EngineMode.GATEWAY_BRIDGE) {
             if (!container.gatewayClient.sendChat(clean)) {
-                _ui.value = _ui.value.copy(liveActivity = "Gateway disconnected. Reconnect or select On-Device mode explicitly.")
+                _ui.value = _ui.value.copy(liveActivity = if (remoteModelPicker.value?.changing == true) "Wait for the gateway to confirm the model change."
+                    else "Gateway disconnected or not ready. Reconnect or select On-Device mode explicitly.")
                 return false
             }
             _ui.value = _ui.value.copy(liveActivity = null)
@@ -161,8 +209,8 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
         }
 
         val sessId = _ui.value.activeSessionId
+        _ui.value = _ui.value.copy(isBusy = true, liveActivity = "Thinking…")
         viewModelScope.launch {
-            _ui.value = _ui.value.copy(isBusy = true, liveActivity = "Thinking…")
             container.tools.refreshMcpToolsIfConfigured()
             val outcome = container.runner.runTurn(
                 sessionId = sessId,

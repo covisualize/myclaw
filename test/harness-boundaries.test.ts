@@ -18,6 +18,8 @@ const token = "fixture_gateway_token_012345678901";
 function fixture() {
   vi.stubEnv("MYCLAW_GATEWAY_TOKEN", "");
   vi.stubEnv("MYCLAW_OPENCLAW_URL", "");
+  vi.stubEnv("MYCLAW_OPENCLAW_MODELS", "");
+  vi.stubEnv("MYCLAW_GATEWAY_MODELS", "");
   const home = mkdtempSync(join(tmpdir(), "myclaw-boundary-"));
   cleanup.push(() => rmSync(home, {recursive:true, force:true}));
   runOnboard({ home, provider: "local" });
@@ -34,7 +36,8 @@ async function model(reply: (body: any) => Promise<object | number> | object | n
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
-    inputs.push({body, path:req.url, authorization:req.headers.authorization});
+    inputs.push({body, path:req.url, authorization:req.headers.authorization,
+      ...(req.headers["x-openclaw-model"] ? { override: req.headers["x-openclaw-model"] } : {})});
     const message = await reply(body);
     if (typeof message === "number") { res.writeHead(message); res.end("private fixture details"); return; }
     res.setHeader("Content-Type", "application/json");
@@ -160,4 +163,51 @@ it("forwards only the new turn to OpenClaw using one identity across reconnect, 
     path:"/v1/chat/completions",authorization:"Bearer upstream-test-token",
     body:{model:"openclaw/default",user:`myclaw:${sessionId}`,messages:[{role:"user",content}]}
   })));
+});
+
+
+it("selects an allowlisted native model, uses the exact tag and persists across reconnect", async () => {
+  const f = fixture();
+  vi.stubEnv("MYCLAW_GATEWAY_MODELS", "ollama:qwen2.5:7b");
+  const upstream = await model(body => ({content: body.model}));
+  f.config.llm = {...f.config.llm, provider:"ollama", model:"fixture-default", baseUrl:upstream.url+"/v1"};
+  const gw = await gateway(f);
+  const a = await client(gw.port);
+  const state = (await a.next("gateway.snapshot")).state;
+  expect(state.modelPicker.options.map((m:any)=>m.id)).toEqual(["fixture-default","ollama:qwen2.5:7b"]);
+  a.send({type:"model.select",modelId:"ollama:not-listed"});
+  expect((await a.next("gateway.error")).error).toMatch(/not enabled/);
+  a.send({type:"model.select",modelId:"ollama:qwen2.5:7b"});
+  expect((await a.next("model.changed")).modelPicker.selectedId).toBe("ollama:qwen2.5:7b");
+  a.send({type:"chat.send",text:"which model"});
+  expect((await a.next("chat.completed")).outcome.finalResponse).toBe("qwen2.5:7b");
+  a.ws.close();
+
+  const b = await client(gw.port);
+  expect((await b.next("gateway.snapshot")).state.modelPicker.selectedId).toBe("ollama:qwen2.5:7b");
+  b.send({type:"session.create",title:"New chat"});
+  await b.next("session.created");
+  b.send({type:"chat.send",text:"model in fresh chat"});
+  expect((await b.next("chat.completed")).outcome.finalResponse).toBe("fixture-default");
+});
+
+it("passes the selected OpenClaw provider/model as an override without changing the agent or session", async () => {
+  const f = fixture();
+  const upstream = await model(() => ({content:"reply"}));
+  vi.stubEnv("MYCLAW_OPENCLAW_URL",upstream.url);
+  vi.stubEnv("MYCLAW_OPENCLAW_TOKEN","upstream-test-token");
+  vi.stubEnv("MYCLAW_OPENCLAW_MODELS","openai/gpt-fixture");
+  const gw = await gateway(f);
+  const a = await client(gw.port);
+  const { state } = await a.next("gateway.snapshot");
+  a.send({type:"model.select",modelId:"openai/gpt-fixture"});
+  a.send({type:"chat.send",text:"first"});
+  await a.next("chat.completed");
+  a.send({type:"model.select",modelId:"openclaw/default"});
+  await a.next("model.changed",1);
+  a.send({type:"chat.send",text:"second"});
+  await a.next("chat.completed",1);
+  expect(upstream.inputs.map(x=>x.override)).toEqual(["openai/gpt-fixture",undefined]);
+  expect(upstream.inputs.map(x=>x.body.model)).toEqual(["openclaw/default","openclaw/default"]);
+  expect(upstream.inputs.map(x=>x.body.user)).toEqual(Array(2).fill(`myclaw:${state.defaultSessionId}`));
 });

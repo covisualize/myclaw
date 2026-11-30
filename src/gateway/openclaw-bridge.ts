@@ -17,11 +17,14 @@ export class OpenClawBridge {
     return new OpenClawBridge(new URL("/v1/chat/completions", url), token);
   }
 
-  public async complete(sessionId: string, message: string): Promise<string> {
+  public async complete(sessionId: string, message: string, modelOverride?: string): Promise<string> {
     const response = await fetch(this.endpoint, {
       method: "POST",
       redirect: "error",
-      headers: { Authorization: `Bearer ${this.token}`, "Content-Type": "application/json" },
+      headers: {
+        Authorization: `Bearer ${this.token}`, "Content-Type": "application/json",
+        ...(modelOverride ? { "x-openclaw-model": modelOverride } : {})
+      },
       signal: AbortSignal.timeout(120_000),
       body: JSON.stringify({
         model: "openclaw/default",

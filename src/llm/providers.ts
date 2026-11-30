@@ -39,7 +39,9 @@ export function resolveProvider(cfg: ModelConfig, sessionModelOverride?: string)
   let desiredModel = sessionModelOverride?.trim() || cfg.model;
 
   if (desiredModel.includes(":")) {
-    const [prefix, rest] = desiredModel.split(":", 2);
+    const colon = desiredModel.indexOf(":");
+    const prefix = desiredModel.slice(0, colon);
+    const rest = desiredModel.slice(colon + 1);
     if (["openai", "anthropic", "openrouter", "ollama", "local"].includes(prefix)) {
       desiredProvider = prefix as ProviderKind;
       desiredModel = rest;

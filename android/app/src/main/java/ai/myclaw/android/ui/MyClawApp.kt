@@ -5,6 +5,8 @@ import ai.myclaw.android.auth.SubscriptionAuthManager
 import ai.myclaw.android.model.ApprovalDecision
 import ai.myclaw.android.model.AuthMode
 import ai.myclaw.android.model.ChatMessage
+import ai.myclaw.android.model.ChatModelOption
+import ai.myclaw.android.model.ChatModelPicker
 import ai.myclaw.android.model.EngineMode
 import ai.myclaw.android.model.LicenseNotice
 import ai.myclaw.android.model.PendingApproval
@@ -59,6 +61,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -92,6 +96,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -120,6 +125,7 @@ fun MyClawApp(
     val gwConnected by vm.gatewayConnected.collectAsState()
     val gwStatus by vm.gatewayStatus.collectAsState()
     val remoteMsgs by vm.remoteMessages.collectAsState()
+    val remoteModelPicker by vm.remoteModelPicker.collectAsState()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showSessionsSheet by remember { mutableStateOf(false) }
@@ -232,6 +238,13 @@ fun MyClawApp(
                 when (selectedTab) {
                     0 -> ChatTab(
                         messages = activeMessages,
+                        picker = if (ui.engineMode == EngineMode.GATEWAY_BRIDGE) remoteModelPicker else ui.chatModelPicker,
+                        pickerEnabled = if (ui.engineMode == EngineMode.GATEWAY_BRIDGE) gwConnected else !ui.isBusy,
+                        pickerPlaceholder = if (ui.engineMode == EngineMode.GATEWAY_BRIDGE) {
+                            if (gwConnected) "Gateway controls model" else "Gateway disconnected"
+                        } else "Loading model…",
+                        onModelSelect = vm::selectChatModel,
+                        onModelSettings = if (ui.engineMode == EngineMode.ON_DEVICE) ({ selectedTab = 4 }) else null,
                         liveActivity = ui.liveActivity,
                         draft = draftText,
                         onDraftChange = { draftText = it },
@@ -336,6 +349,11 @@ private fun ApprovalBanner(
 @Composable
 private fun ChatTab(
     messages: List<ChatMessage>,
+    picker: ChatModelPicker?,
+    pickerEnabled: Boolean,
+    pickerPlaceholder: String,
+    onModelSelect: (ChatModelOption) -> Unit,
+    onModelSettings: (() -> Unit)?,
     liveActivity: String?,
     draft: String,
     onDraftChange: (String) -> Unit,
@@ -350,7 +368,36 @@ private fun ChatTab(
         }
     }
 
+    var modelMenuOpen by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+            AssistChip(
+                enabled = pickerEnabled && picker != null && !picker.changing && picker.options.isNotEmpty(),
+                onClick = { modelMenuOpen = true },
+                label = {
+                    Text(
+                        text = if (picker?.changing == true) "Switching model…" else "Model: ${picker?.label ?: pickerPlaceholder}",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            )
+            DropdownMenu(expanded = modelMenuOpen && pickerEnabled, onDismissRequest = { modelMenuOpen = false }) {
+                picker?.options.orEmpty().forEach { option ->
+                    val selected = picker != null && option.id == picker.selectedId && option.label == picker.label
+                    DropdownMenuItem(
+                        text = { Text(if (selected) "✓ ${option.label}" else option.label) },
+                        onClick = { modelMenuOpen = false; onModelSelect(option) }
+                    )
+                }
+                if (onModelSettings != null) {
+                    DropdownMenuItem(
+                        text = { Text("Manage providers in Settings") },
+                        onClick = { modelMenuOpen = false; onModelSettings() }
+                    )
+                }
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

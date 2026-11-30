@@ -73,6 +73,14 @@ enum class ProviderKind(val id: String, val label: String) {
     }
 }
 
+data class ChatModelOption(val id: String, val label: String, val provider: ProviderKind? = null)
+data class ChatModelPicker(
+    val selectedId: String,
+    val label: String,
+    val options: List<ChatModelOption>,
+    val changing: Boolean = false
+)
+
 data class OAuthCredentialRecord(
     val provider: ProviderKind,
     val accessToken: String,

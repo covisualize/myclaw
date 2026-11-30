@@ -157,9 +157,9 @@ class LlmProviderClient(
     fun completeTurn(
         systemPrompt: String,
         history: List<ChatMessage>,
-        tools: List<ToolSchemaSpec>
+        tools: List<ToolSchemaSpec>,
+        ep: ResolvedEndpoint = resolveEndpoint()
     ): LlmTurnResponse {
-        val ep = resolveEndpoint()
         if (ep.kind == ProviderKind.LOCAL) {
             return runLocalTurn(history, tools)
         }

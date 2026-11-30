@@ -111,6 +111,7 @@ class OnDeviceAgentRunner(
             )
         }
 
+        val endpoint = llm.resolveEndpoint()
         val systemPrompt = getFrozenSystemPrompt(sessionId, roleNote)
         db.appendMessage(sessionId, "user", userMessage)
 
@@ -119,7 +120,7 @@ class OnDeviceAgentRunner(
                 iterations += 1
                 val history = db.getMessages(sessionId)
                 val schemas = tools.getSchemas(isSubagent = isSubagent)
-                val turn = llm.completeTurn(systemPrompt, history, schemas)
+                val turn = llm.completeTurn(systemPrompt, history, schemas, endpoint)
 
                 if (turn.toolCalls.isEmpty()) {
                     val reply = turn.content.trim().ifBlank { "(completed)" }

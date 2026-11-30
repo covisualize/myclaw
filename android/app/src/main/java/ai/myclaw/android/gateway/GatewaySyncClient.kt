@@ -2,6 +2,8 @@ package ai.myclaw.android.gateway
 
 import ai.myclaw.android.model.ApprovalDecision
 import ai.myclaw.android.model.ChatMessage
+import ai.myclaw.android.model.ChatModelOption
+import ai.myclaw.android.model.ChatModelPicker
 import ai.myclaw.android.model.PendingApproval
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +37,9 @@ class GatewaySyncClient {
 
     private val _remoteApprovals = MutableStateFlow<List<PendingApproval>>(emptyList())
     val remoteApprovals: StateFlow<List<PendingApproval>> = _remoteApprovals.asStateFlow()
+
+    private val _modelPicker = MutableStateFlow<ChatModelPicker?>(null)
+    val modelPicker: StateFlow<ChatModelPicker?> = _modelPicker.asStateFlow()
 
     private var awaitingInitialHistory = true
     private var gatewayIdentity: String? = null
@@ -91,6 +96,7 @@ class GatewaySyncClient {
                     synchronized(this@GatewaySyncClient) {
                         if (ws !== webSocket) return
                         _connected.value = false
+                        _modelPicker.value = null
                         _statusDetail.value = "Closed ($code)"
                     }
                 }
@@ -99,6 +105,7 @@ class GatewaySyncClient {
                     synchronized(this@GatewaySyncClient) {
                         if (ws !== webSocket) return
                         _connected.value = false
+                        _modelPicker.value = null
                         _statusDetail.value = "Connection failed" + (response?.let { " (HTTP ${it.code})" } ?: "")
                     }
                 }
@@ -112,6 +119,7 @@ class GatewaySyncClient {
         ws = null
         previous?.close(1000, "client disconnect")
         _connected.value = false
+        _modelPicker.value = null
         _statusDetail.value = "Disconnected"
     }
 
@@ -119,7 +127,7 @@ class GatewaySyncClient {
     fun sendChat(text: String): Boolean {
         val socket = ws ?: return false
         val id = remoteSessionId ?: return false
-        if (!_connected.value) return false
+        if (!_connected.value || _modelPicker.value?.changing == true) return false
         val pkt = JSONObject().put("type", "chat.send").put("text", text).put("sessionId", id)
         if (!socket.send(pkt.toString())) return false
         val current = _remoteMessages.value
@@ -128,6 +136,30 @@ class GatewaySyncClient {
             role = "user", content = text
         )
         return true
+    }
+
+    @Synchronized
+    fun selectModel(modelId: String): Boolean {
+        val socket = ws ?: return false
+        val state = _modelPicker.value ?: return false
+        if (!_connected.value || state.changing || state.options.none { it.id == modelId }) return false
+        if (state.selectedId == modelId) return true
+        val queued = socket.send(JSONObject().put("type", "model.select").put("modelId", modelId).toString())
+        if (queued) _modelPicker.value = state.copy(changing = true)
+        return queued
+    }
+
+    private fun updateModelPicker(json: JSONObject?, acknowledge: Boolean = false) {
+        if (json == null) return
+        val choices = json.optJSONArray("options") ?: return
+        val options = (0 until choices.length()).mapNotNull { i ->
+            val model = choices.optJSONObject(i) ?: return@mapNotNull null
+            val id = model.optString("id")
+            if (id.isBlank()) null else ChatModelOption(id, model.optString("label", id))
+        }
+        val selectedId = json.optString("selectedId")
+        _modelPicker.value = ChatModelPicker(selectedId, json.optString("label", selectedId), options,
+            changing = !acknowledge && _modelPicker.value?.changing == true)
     }
 
     fun resolveRemoteApproval(approvalId: String, decision: ApprovalDecision) {
@@ -154,6 +186,7 @@ class GatewaySyncClient {
                         awaitingInitialHistory = false
                     }
                 }
+                updateModelPicker(state.optJSONObject("modelPicker"))
                 val aprArr = state.optJSONArray("pendingApprovals")
                 if (aprArr != null) {
                     val list = mutableListOf<PendingApproval>()
@@ -190,10 +223,17 @@ class GatewaySyncClient {
                 _remoteApprovals.value = _remoteApprovals.value.filterNot { it.id == id }
             }
 
-            "gateway.error" -> _statusDetail.value = pkt.optString("error", "Gateway request failed")
+            "model.changed" -> {
+                if (pkt.optString("sessionId") == remoteSessionId) updateModelPicker(pkt.optJSONObject("modelPicker"), acknowledge = true)
+            }
+            "gateway.error" -> {
+                _modelPicker.value = _modelPicker.value?.copy(changing = false)
+                _statusDetail.value = pkt.optString("error", "Gateway request failed")
+            }
             "gateway.notice" -> _statusDetail.value = pkt.optString("message", "Gateway notice")
             "chat.completed", "session.history" -> {
                 if (pkt.optString("sessionId") != remoteSessionId) return
+                updateModelPicker(pkt.optJSONObject("modelPicker"))
                 val arr = pkt.optJSONArray("messages") ?: return
                 val msgs = mutableListOf<ChatMessage>()
                 for (i in 0 until arr.length()) {

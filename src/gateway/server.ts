@@ -4,6 +4,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import { controlRequestAllowed, isLoopbackHost } from "./access.js";
+import { gatewayModels, OPENCLAW_DEFAULT_MODEL } from "./model-picker.js";
 import { OpenClawBridge } from "./openclaw-bridge.js";
 import { normalizeRunTerminalOutcome } from "../agents/terminal-outcome.js";
 import { randomUUID } from "node:crypto";
@@ -51,6 +52,8 @@ export async function startGatewayServer(params: {
   }
   const openClaw = OpenClawBridge.fromEnv();
   const namespace = openClaw ? "openclaw-" : "";
+  const picker = gatewayModels(openClaw ? process.env.MYCLAW_OPENCLAW_MODELS : process.env.MYCLAW_GATEWAY_MODELS,
+    !!openClaw, config.llm);
   const isWebSession = (s: { channelId: string; peerId: string }) =>
     s.channelId === "webchat" && s.peerId.startsWith("openclaw-") === !!openClaw;
   const paths = resolvePaths(params.explicitHome, config);
@@ -99,6 +102,11 @@ export async function startGatewayServer(params: {
 
   const uiPublicDir = resolveUiPublicDir();
   const clients = new Map<WebSocket, string>();
+  const pickerFor = (id: string) => {
+    const stored = store.getSession(id)?.model ?? picker.defaultId;
+    const selectedId = openClaw && !picker.has(stored) ? picker.defaultId : stored;
+    return { selectedId, label: picker.currentLabel(selectedId), options: picker.options };
+  };
   const getWebSession = (id: string) => {
     const session = store.getSession(id);
     return session && isWebSession(session) ? session : undefined;
@@ -127,6 +135,7 @@ export async function startGatewayServer(params: {
       model: openClaw ? "openclaw/default" : resolvedProvider.model,
       approvalMode: config.approvals.mode,
       defaultSessionId: defaultSession.id,
+      modelPicker: pickerFor(defaultSession.id),
       sessions: store.listSessions(100).filter(isWebSession).slice(0, 30),
       memories: store.searchMemories(undefined, 25),
       skills: skills.listSkills().map((s) => ({
@@ -231,7 +240,21 @@ export async function startGatewayServer(params: {
           if (!session) throw new Error("Unknown webchat session");
           clients.set(ws, session.id);
           ws.send(JSON.stringify({ type: "session.history", sessionId: session.id,
-            messages: store.getSessionMessages(session.id) }));
+            messages: store.getSessionMessages(session.id), modelPicker: pickerFor(session.id) }));
+          return;
+        }
+
+        if (type === "model.select") {
+          const id = typeof msg.modelId === "string" ? msg.modelId : "";
+          const sessionId = clients.get(ws);
+          if (!sessionId || !getWebSession(sessionId) || !picker.has(id)) {
+            throw new Error("That model is not enabled on this gateway.");
+          }
+          const result = await runner.inSession(sessionId, async () => {
+            store.updateSessionModel(sessionId, id);
+            return pickerFor(sessionId);
+          });
+          broadcast({ type: "model.changed", sessionId, modelPicker: result }, sessionId);
           return;
         }
 
@@ -259,7 +282,9 @@ export async function startGatewayServer(params: {
               const meta = { startedAtMs, iterationsUsed: 0, toolCallsExecuted: 0 };
               let outcome;
               try {
-                outcome = normalizeRunTerminalOutcome({ ...meta, finalResponse: await openClaw.complete(sess.id, text) });
+                const selected = pickerFor(sess.id).selectedId;
+                const override = selected === OPENCLAW_DEFAULT_MODEL ? undefined : selected;
+                outcome = normalizeRunTerminalOutcome({ ...meta, finalResponse: await openClaw.complete(sess.id, text, override) });
               } catch (error) {
                 const timedOut = error instanceof Error && error.name === "TimeoutError";
                 outcome = normalizeRunTerminalOutcome({ ...meta, error, timedOut,

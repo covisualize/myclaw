@@ -80,3 +80,19 @@ the transcript to OpenClaw, and does not fall back if a request fails. Existing
 native chat histories remain separate. Approval handling stays on the OpenClaw
 side; its tool progress and approval prompts are not mirrored. Cron, messaging
 channels and standalone phone mode still use MyClaw's native paths.
+
+### Android chat model picker
+
+Tap **Model** at the top of Chat. In On-Device mode it shows the offline helper
+and model presets for providers configured on your phone. Pick a preset to use
+for the next turn; sign-in, API keys and custom model names remain in Settings.
+A preset is not a guarantee that your provider account has access to that model.
+
+In Gateway Bridge mode the server supplies the choices. Set
+`MYCLAW_GATEWAY_MODELS` to a comma-separated list of native gateway models
+(e.g. `openai:gpt-4o-mini,ollama:qwen2.5:7b`) or, when the upstream OpenClaw
+bridge is enabled, set `MYCLAW_OPENCLAW_MODELS` to comma-separated provider/model
+IDs configured in that OpenClaw instance. The configured default is always
+available. A confirmed selection affects future turns for that gateway session,
+does not create a new conversation and survives reconnect. Use an Android
+build and gateway from this version together.
