@@ -15,6 +15,8 @@ android {
         targetSdk = 35
         versionCode = 5
         versionName = "0.2.2"
+        manifestPlaceholders["oauthReturnScheme"] = "myclaw"
+        buildConfigField("String", "OAUTH_RETURN_SCHEME", "\"myclaw\"")
 
         vectorDrawables {
             useSupportLibrary = true
@@ -52,6 +54,8 @@ android {
             matchingFallbacks += listOf("release")
             applicationIdSuffix = ".preview"
             versionNameSuffix = "-preview"
+            manifestPlaceholders["oauthReturnScheme"] = "myclaw-preview"
+            buildConfigField("String", "OAUTH_RETURN_SCHEME", "\"myclaw-preview\"")
             signingConfig = signingConfigs.getByName("debug")
         }
     }

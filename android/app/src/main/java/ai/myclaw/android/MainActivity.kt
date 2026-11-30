@@ -121,7 +121,7 @@ class MainActivity : ComponentActivity() {
     private fun extractOAuthCallbackUri(intent: Intent?): String? {
         if (intent?.action == Intent.ACTION_VIEW) {
             val data = intent.data ?: return null
-            if (data.scheme.equals("myclaw", ignoreCase = true) &&
+            if (data.scheme.equals(BuildConfig.OAUTH_RETURN_SCHEME, ignoreCase = true) &&
                 data.host.equals("oauth", ignoreCase = true)
             ) {
                 return data.toString()

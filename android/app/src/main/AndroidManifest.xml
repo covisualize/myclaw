@@ -53,7 +53,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
-                    android:scheme="myclaw"
+                    android:scheme="${oauthReturnScheme}"
                     android:host="oauth"
                     android:pathPrefix="/callback" />
             </intent-filter>

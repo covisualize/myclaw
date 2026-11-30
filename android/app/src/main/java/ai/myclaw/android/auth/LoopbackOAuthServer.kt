@@ -1,5 +1,7 @@
 package ai.myclaw.android.auth
 
+import ai.myclaw.android.BuildConfig
+
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
@@ -127,9 +129,9 @@ class LoopbackOAuthServer private constructor(
 
     companion object {
         private const val CLIENT_READ_TIMEOUT_MS = 15_000
-        const val APP_RETURN_URI = "myclaw://oauth/callback"
-        private const val APP_INTENT_URI =
-            "intent://oauth/callback#Intent;scheme=myclaw;package=ai.myclaw.android;end"
+        val APP_RETURN_URI = "${BuildConfig.OAUTH_RETURN_SCHEME}://oauth/callback"
+        private val APP_INTENT_URI =
+            "intent://oauth/callback#Intent;scheme=${BuildConfig.OAUTH_RETURN_SCHEME};package=${BuildConfig.APPLICATION_ID};end"
 
         private val active = ConcurrentHashMap<Int, LoopbackOAuthServer>()
 

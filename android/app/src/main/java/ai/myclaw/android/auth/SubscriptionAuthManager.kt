@@ -1,5 +1,7 @@
 package ai.myclaw.android.auth
 
+import ai.myclaw.android.BuildConfig
+
 import ai.myclaw.android.data.SecureSettingsStore
 import ai.myclaw.android.model.AuthMode
 import ai.myclaw.android.model.OAuthCredentialRecord
@@ -975,7 +977,7 @@ class SubscriptionAuthManager(
 
         fun parseCodeAndState(input: String): Pair<String, String> {
             val clean = input.trim()
-            if (clean.startsWith("http://") || clean.startsWith("https://") || clean.startsWith("myclaw://")) {
+            if (clean.startsWith("http://") || clean.startsWith("https://") || clean.startsWith("${BuildConfig.OAUTH_RETURN_SCHEME}://")) {
                 return runCatching {
                     val uri = URI(clean)
                     val params = parseQueryParams(uri.rawQuery.orEmpty())
