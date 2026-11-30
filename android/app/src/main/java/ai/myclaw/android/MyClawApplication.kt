@@ -3,6 +3,7 @@ package ai.myclaw.android
 import ai.myclaw.android.agent.LlmProviderClient
 import ai.myclaw.android.agent.OnDeviceAgentRunner
 import ai.myclaw.android.agent.PhoneToolRegistry
+import ai.myclaw.android.auth.SubscriptionAuthManager
 import ai.myclaw.android.cron.PhoneCronWorker
 import ai.myclaw.android.cron.WorkManagerCronScheduler
 import ai.myclaw.android.data.MyClawDatabase
@@ -21,9 +22,10 @@ import java.util.concurrent.ConcurrentHashMap
 
 class AppContainer(app: Application) {
     val settings = SecureSettingsStore(app)
+    val authManager = SubscriptionAuthManager(settings)
     val db = MyClawDatabase(app)
     val skills = PhoneSkillManager(app.filesDir, db)
-    val llm = LlmProviderClient(settings)
+    val llm = LlmProviderClient(settings, authManager)
     val gatewayClient = GatewaySyncClient()
     // Pass `db` directly so `WorkManagerCronScheduler` never reaches back into `MyClawApplication.container`
     // while `AppContainer` is still under construction.

@@ -5,20 +5,103 @@ enum class EngineMode {
     GATEWAY_BRIDGE
 }
 
+enum class AuthMode(val id: String, val label: String) {
+    API_KEY("api_key", "API Key"),
+    SUBSCRIPTION("subscription", "Subscription");
+
+    companion object {
+        fun fromId(raw: String?): AuthMode =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: API_KEY
+    }
+}
+
 enum class ProviderKind(val id: String, val label: String) {
     AUTO("auto", "Auto Detect"),
     ANTHROPIC("anthropic", "Anthropic Claude"),
     OPENAI("openai", "OpenAI"),
     OPENROUTER("openrouter", "OpenRouter"),
     GEMINI("gemini", "Google Gemini"),
-    OLLAMA("ollama", "Ollama (LAN)"),
+    OLLAMA("ollama", "Ollama (LAN / Cloud)"),
     LOCAL("local", "On-Device Local (Zero-Key)");
+
+    val supportsSubscription: Boolean
+        get() = when (this) {
+            ANTHROPIC, OPENAI, GEMINI, OLLAMA -> true
+            AUTO, OPENROUTER, LOCAL -> false
+        }
+
+    val subscriptionPlanLabel: String
+        get() = when (this) {
+            ANTHROPIC -> "Claude Pro / Max Subscription"
+            OPENAI -> "ChatGPT Plus / Pro / Team Subscription"
+            GEMINI -> "Google One AI Pro / Gemini CLI OAuth"
+            OLLAMA -> "Ollama Cloud Subscription"
+            OPENROUTER -> "OpenRouter Account (Prepaid Credits)"
+            AUTO -> "Auto Detect (Subscriptions & Keys)"
+            LOCAL -> "Free On-Device Mode"
+        }
+
+    fun recommendedModels(authMode: AuthMode): List<String> = when (this) {
+        ANTHROPIC -> if (authMode == AuthMode.SUBSCRIPTION) {
+            listOf("claude-sonnet-4-6", "claude-opus-4-7", "claude-sonnet-4-20250514")
+        } else {
+            listOf("claude-sonnet-4-20250514", "claude-sonnet-4-6", "claude-opus-4-7")
+        }
+        OPENAI -> if (authMode == AuthMode.SUBSCRIPTION) {
+            listOf("gpt-5.4", "gpt-5.1-codex", "gpt-5-codex-mini")
+        } else {
+            listOf("gpt-4o-mini", "gpt-4.1", "o4-mini")
+        }
+        GEMINI -> if (authMode == AuthMode.SUBSCRIPTION) {
+            listOf("gemini-2.5-pro", "gemini-2.5-flash", "gemini-3.1-pro-preview")
+        } else {
+            listOf("gemini-2.5-flash", "gemini-2.5-pro")
+        }
+        OLLAMA -> if (authMode == AuthMode.SUBSCRIPTION) {
+            listOf("gpt-oss:120b", "deepseek-v3.1:671b", "qwen3-coder:480b", "gemma3:27b")
+        } else {
+            listOf("llama3.2", "qwen2.5-coder:7b", "gemma3:4b")
+        }
+        OPENROUTER -> listOf("openai/gpt-4o-mini", "anthropic/claude-sonnet-4", "google/gemini-2.5-flash")
+        AUTO -> listOf("gpt-5.4", "claude-sonnet-4-6", "gemini-2.5-pro", "gpt-4o-mini")
+        LOCAL -> listOf("local-on-device")
+    }
 
     companion object {
         fun fromId(raw: String?): ProviderKind =
             entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: AUTO
     }
 }
+
+data class OAuthCredentialRecord(
+    val provider: ProviderKind,
+    val accessToken: String,
+    val refreshToken: String = "",
+    val expiresAtMs: Long = 0L,
+    val accountId: String = "",
+    val email: String = "",
+    val projectId: String = ""
+) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis(), bufferMs: Long = 5 * 60 * 1000L): Boolean {
+        if (expiresAtMs <= 0L) return false
+        return nowMs + bufferMs >= expiresAtMs
+    }
+}
+
+data class OpenAiDeviceCodePrompt(
+    val deviceAuthId: String,
+    val userCode: String,
+    val verificationUrl: String,
+    val pollIntervalSeconds: Int
+)
+
+data class PkceSessionState(
+    val provider: ProviderKind,
+    val authorizeUrl: String,
+    val codeVerifier: String,
+    val state: String,
+    val redirectUri: String
+)
 
 enum class ApprovalDecision(val wire: String) {
     ALLOW_ONCE("allow_once"),

@@ -1,15 +1,22 @@
 package ai.myclaw.android.ui
 
 import ai.myclaw.android.model.ApprovalDecision
+import ai.myclaw.android.model.AuthMode
 import ai.myclaw.android.model.ChatMessage
 import ai.myclaw.android.model.EngineMode
 import ai.myclaw.android.model.LicenseNotice
 import ai.myclaw.android.model.PendingApproval
 import ai.myclaw.android.model.ProviderKind
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -714,22 +721,63 @@ private fun AutomateTab(ui: UiSnapshot, vm: MyClawViewModel) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
+    val ctx = LocalContext.current
     val s = vm.container.settings
+    val subState = ui.subscription
+
     var mode by remember { mutableStateOf(s.engineMode) }
     var provider by remember { mutableStateOf(s.providerKind) }
     var model by remember { mutableStateOf(s.modelName) }
     var anthropicKey by remember { mutableStateOf(s.anthropicApiKey) }
+    var anthropicSetupToken by remember { mutableStateOf(s.anthropicSetupToken) }
     var openaiKey by remember { mutableStateOf(s.openaiApiKey) }
+    var openaiManualToken by remember { mutableStateOf("") }
+    var showOpenAiManual by remember { mutableStateOf(false) }
     var geminiKey by remember { mutableStateOf(s.geminiApiKey) }
+    var googleProjectId by remember { mutableStateOf(s.googleCustomProjectId) }
+    var googleOAuthClientId by remember { mutableStateOf(s.googleOAuthClientId) }
+    var googleOAuthClientSecret by remember { mutableStateOf(s.googleOAuthClientSecret) }
+    var googleManualToken by remember { mutableStateOf("") }
     var openrouterKey by remember { mutableStateOf(s.openrouterApiKey) }
     var ollamaUrl by remember { mutableStateOf(s.ollamaBaseUrl) }
+    var ollamaCloudKey by remember { mutableStateOf(s.ollamaCloudApiKey) }
     var braveKey by remember { mutableStateOf(s.braveApiKey) }
     var mcpUrl by remember { mutableStateOf(s.mcpHttpUrl) }
     var gatewayUrl by remember { mutableStateOf(s.gatewayWsUrl) }
     var tts by remember { mutableStateOf(s.ttsEnabled) }
+    var pkceCodeDraft by remember { mutableStateOf("") }
     var savedBanner by remember { mutableStateOf(false) }
     var selectedLicense by remember { mutableStateOf<LicenseNotice?>(null) }
     var showLicensesList by remember { mutableStateOf(false) }
+
+    // Keep OpenRouter key field in sync if populated via OAuth PKCE callback
+    LaunchedEffect(subState.statusMessage) {
+        if (s.openrouterApiKey.isNotBlank() && openrouterKey != s.openrouterApiKey) {
+            openrouterKey = s.openrouterApiKey
+        }
+    }
+
+    fun openExternalUrl(url: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+        }
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        runCatching {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        }
+    }
+
+    val activeAuthMode = if (provider.supportsSubscription) {
+        subState.authModes[provider] ?: s.getAuthMode(provider)
+    } else {
+        AuthMode.API_KEY
+    }
 
     Column(
         modifier = Modifier
@@ -738,10 +786,10 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Engine, Encrypted Keys & Gateway", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("Engine, Subscriptions & Encrypted Keys", fontWeight = FontWeight.Bold, fontSize = 17.sp)
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Execution Mode", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
@@ -766,28 +814,563 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                     Text("Gateway Status: $gwStatus", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
+                HorizontalDivider()
+
                 Text("LLM Provider", fontWeight = FontWeight.SemiBold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ProviderKind.entries.forEach { p ->
+                        val hasSub = subState.summaries.containsKey(p)
                         FilterChip(
                             selected = provider == p,
-                            onClick = { provider = p },
-                            label = { Text(p.label, fontSize = 12.sp) }
+                            onClick = {
+                                provider = p
+                                vm.clearAuthFeedback()
+                                val targetAuth = if (p.supportsSubscription) {
+                                    subState.authModes[p] ?: s.getAuthMode(p)
+                                } else {
+                                    AuthMode.API_KEY
+                                }
+                                val recs = p.recommendedModels(targetAuth)
+                                if (recs.isNotEmpty() && p != ProviderKind.AUTO) {
+                                    model = recs.first()
+                                }
+                            },
+                            label = {
+                                Text(
+                                    if (hasSub) "✓ ${p.label}" else p.label,
+                                    fontSize = 12.sp
+                                )
+                            }
                         )
                     }
                 }
 
-                OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model ID") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = anthropicKey, onValueChange = { anthropicKey = it }, label = { Text("Anthropic API Key (Keystore Encrypted)") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = openaiKey, onValueChange = { openaiKey = it }, label = { Text("OpenAI API Key (Keystore Encrypted)") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = geminiKey, onValueChange = { geminiKey = it }, label = { Text("Google Gemini API Key") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = openrouterKey, onValueChange = { openrouterKey = it }, label = { Text("OpenRouter API Key") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = ollamaUrl, onValueChange = { ollamaUrl = it }, label = { Text("Ollama LAN Base URL") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = braveKey, onValueChange = { braveKey = it }, label = { Text("Brave Search API Key (optional)") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = mcpUrl, onValueChange = { mcpUrl = it }, label = { Text("MCP HTTP Server URL (optional)") }, modifier = Modifier.fillMaxWidth())
+                // Auth Mode Selector (Subscription vs API Key) for every subscription-capable provider
+                if (provider.supportsSubscription) {
+                    Text("Authentication Method (${provider.label})", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = activeAuthMode == AuthMode.SUBSCRIPTION,
+                            onClick = {
+                                vm.setProviderAuthMode(provider, AuthMode.SUBSCRIPTION)
+                                val recs = provider.recommendedModels(AuthMode.SUBSCRIPTION)
+                                if (recs.isNotEmpty()) model = recs.first()
+                            },
+                            label = {
+                                Text(
+                                    if (provider == ProviderKind.OLLAMA) "Ollama Cloud Subscription" else "Subscription (OAuth)",
+                                    fontSize = 12.sp
+                                )
+                            }
+                        )
+                        FilterChip(
+                            selected = activeAuthMode == AuthMode.API_KEY,
+                            onClick = {
+                                vm.setProviderAuthMode(provider, AuthMode.API_KEY)
+                                val recs = provider.recommendedModels(AuthMode.API_KEY)
+                                if (recs.isNotEmpty()) model = recs.first()
+                            },
+                            label = {
+                                Text(
+                                    if (provider == ProviderKind.OLLAMA) "LAN (Self-Hosted)" else "API Key",
+                                    fontSize = 12.sp
+                                )
+                            }
+                        )
+                    }
+                }
+
+                // Live OAuth / Subscription status & error banners
+                subState.statusMessage?.let { msg ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF132A20))) {
+                        Text(msg, fontSize = 12.sp, color = Color(0xFF4ADE80), modifier = Modifier.padding(10.dp))
+                    }
+                }
+                subState.errorMessage?.let { err ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF31161A))) {
+                        Text(err, fontSize = 12.sp, color = Color(0xFFFCA5A5), modifier = Modifier.padding(10.dp))
+                    }
+                }
+
+                // Provider-specific Subscription & Credential Cards
+                when (provider) {
+                    ProviderKind.AUTO -> {
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Connected Subscriptions & Providers", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(
+                                    "Auto Detect uses your connected Subscriptions or API Keys automatically. Tap any provider below to sign in with your subscription:",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                listOf(
+                                    ProviderKind.ANTHROPIC,
+                                    ProviderKind.OPENAI,
+                                    ProviderKind.GEMINI,
+                                    ProviderKind.OLLAMA,
+                                    ProviderKind.OPENROUTER
+                                ).forEach { p ->
+                                    val subSummary = subState.summaries[p]
+                                    val hasKey = s.hasApiKeyCredential(p)
+                                    val statusText = when {
+                                        subSummary != null -> "✓ $subSummary"
+                                        hasKey && p != ProviderKind.OLLAMA -> "✓ API Key configured"
+                                        p == ProviderKind.OPENROUTER -> "Prepaid credits / OAuth PKCE"
+                                        else -> "Tap to connect ${p.subscriptionPlanLabel}"
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .clickable {
+                                                provider = p
+                                                if (p.supportsSubscription) {
+                                                    vm.setProviderAuthMode(p, AuthMode.SUBSCRIPTION)
+                                                    model = p.recommendedModels(AuthMode.SUBSCRIPTION).first()
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(p.label, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                            Text(
+                                                statusText,
+                                                fontSize = 11.sp,
+                                                color = if (subSummary != null || (hasKey && p != ProviderKind.OLLAMA)) Color(0xFF4ADE80) else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text("Configure →", fontSize = 11.sp, color = Color(0xFFFF8A65))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ProviderKind.OPENAI -> {
+                        if (activeAuthMode == AuthMode.SUBSCRIPTION) {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(ProviderKind.OPENAI.subscriptionPlanLabel, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    val connected = subState.summaries[ProviderKind.OPENAI]
+                                    if (connected != null) {
+                                        Text("✓ $connected", color = Color(0xFF4ADE80), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        OutlinedButton(onClick = { vm.signOutSubscription(ProviderKind.OPENAI) }) {
+                                            Text("Sign Out ChatGPT Subscription")
+                                        }
+                                    } else {
+                                        Text(
+                                            "Sign in directly on your phone with your ChatGPT Plus, Pro, or Team subscription using OpenAI Device Code OAuth (no API billing required).",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    val devicePrompt = subState.openAiDevicePrompt
+                                    if (devicePrompt != null) {
+                                        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))) {
+                                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text("One-Time Device Code", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(
+                                                    devicePrompt.userCode,
+                                                    fontSize = 24.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    color = Color(0xFFFF8A65)
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Button(
+                                                        onClick = {
+                                                            copyToClipboard("OpenAI Device Code", devicePrompt.userCode)
+                                                            openExternalUrl(devicePrompt.verificationUrl)
+                                                        }
+                                                    ) {
+                                                        Text("Copy Code & Open OpenAI")
+                                                    }
+                                                    TextButton(onClick = { vm.cancelActiveOAuthFlow() }) {
+                                                        Text("Cancel")
+                                                    }
+                                                }
+                                                Text(
+                                                    "Waiting for approval… return to MyClaw after confirming.",
+                                                    fontSize = 11.sp,
+                                                    color = Color(0xFF93C5FD)
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                vm.startOpenAiDeviceSignIn { prompt ->
+                                                    copyToClipboard("OpenAI Device Code", prompt.userCode)
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(if (connected != null) "Reconnect ChatGPT Subscription" else "Sign in with ChatGPT Subscription")
+                                        }
+                                    }
+
+                                    TextButton(onClick = { showOpenAiManual = !showOpenAiManual }) {
+                                        Text(
+                                            if (showOpenAiManual) "Hide manual OAuth token paste" else "Already have a ChatGPT OAuth token? Paste manually",
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    if (showOpenAiManual) {
+                                        OutlinedTextField(
+                                            value = openaiManualToken,
+                                            onValueChange = { openaiManualToken = it },
+                                            label = { Text("ChatGPT OAuth Access Token (JWT)") },
+                                            visualTransformation = PasswordVisualTransformation(),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedButton(onClick = {
+                                            vm.saveOpenAiManualToken(openaiManualToken, "")
+                                            openaiManualToken = ""
+                                        }) {
+                                            Text("Save Manual Token")
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = openaiKey,
+                                onValueChange = { openaiKey = it },
+                                label = { Text("OpenAI API Key (Keystore Encrypted)") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    ProviderKind.ANTHROPIC -> {
+                        if (activeAuthMode == AuthMode.SUBSCRIPTION) {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(ProviderKind.ANTHROPIC.subscriptionPlanLabel, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    val connected = subState.summaries[ProviderKind.ANTHROPIC]
+                                    if (connected != null) {
+                                        Text("✓ $connected", color = Color(0xFF4ADE80), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        OutlinedButton(onClick = {
+                                            vm.signOutSubscription(ProviderKind.ANTHROPIC)
+                                            anthropicSetupToken = ""
+                                        }) {
+                                            Text("Sign Out Claude Subscription")
+                                        }
+                                    } else {
+                                        Text(
+                                            "Use your Claude Pro or Max subscription via browser OAuth sign-in OR paste a `claude setup-token` (`sk-ant-oat01-...`).",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            pkceCodeDraft = ""
+                                            vm.startAnthropicPkceSignIn { url -> openExternalUrl(url) }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Sign in with Claude Pro / Max (OAuth)")
+                                    }
+
+                                    if (subState.activePkce?.provider == ProviderKind.ANTHROPIC) {
+                                        OutlinedTextField(
+                                            value = pkceCodeDraft,
+                                            onValueChange = { pkceCodeDraft = it },
+                                            label = { Text("Paste Claude authorization code (code#state)") },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = {
+                                                    vm.completePkceSignIn(pkceCodeDraft)
+                                                    pkceCodeDraft = ""
+                                                },
+                                                enabled = pkceCodeDraft.isNotBlank()
+                                            ) {
+                                                Text("Complete Sign-In")
+                                            }
+                                            TextButton(onClick = { vm.cancelActiveOAuthFlow() }) {
+                                                Text("Cancel")
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalDivider()
+                                    Text("Or paste a Claude Setup-Token", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                    OutlinedTextField(
+                                        value = anthropicSetupToken,
+                                        onValueChange = { anthropicSetupToken = it },
+                                        label = { Text("Claude setup-token (sk-ant-oat01-...)") },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedButton(
+                                        onClick = { vm.saveAnthropicSetupToken(anthropicSetupToken) },
+                                        enabled = anthropicSetupToken.isNotBlank()
+                                    ) {
+                                        Text("Save Claude Setup-Token")
+                                    }
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = anthropicKey,
+                                onValueChange = { anthropicKey = it },
+                                label = { Text("Anthropic API Key (sk-ant-api...)") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    ProviderKind.GEMINI -> {
+                        if (activeAuthMode == AuthMode.SUBSCRIPTION) {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(ProviderKind.GEMINI.subscriptionPlanLabel, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    val connected = subState.summaries[ProviderKind.GEMINI]
+                                    if (connected != null) {
+                                        Text("✓ $connected", color = Color(0xFF4ADE80), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        OutlinedButton(onClick = { vm.signOutSubscription(ProviderKind.GEMINI) }) {
+                                            Text("Sign Out Google Gemini OAuth")
+                                        }
+                                    } else {
+                                        Text(
+                                            "Sign in with your Google account using a Google Cloud Desktop OAuth Client ID (or Gemini CLI OAuth client). MyClaw catches the localhost:8085 redirect on your phone.",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    OutlinedTextField(
+                                        value = googleOAuthClientId,
+                                        onValueChange = { googleOAuthClientId = it },
+                                        label = { Text("Google OAuth Client ID") },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = googleOAuthClientSecret,
+                                        onValueChange = { googleOAuthClientSecret = it },
+                                        label = { Text("Google OAuth Client Secret (optional)") },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+
+                                    Button(
+                                        onClick = {
+                                            pkceCodeDraft = ""
+                                            vm.startGoogleGeminiOAuth(
+                                                clientId = googleOAuthClientId,
+                                                clientSecret = googleOAuthClientSecret
+                                            ) { url -> openExternalUrl(url) }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(if (connected != null) "Reconnect Google Gemini OAuth" else "Sign in with Google Gemini OAuth")
+                                    }
+
+                                    if (subState.activePkce?.provider == ProviderKind.GEMINI) {
+                                        OutlinedTextField(
+                                            value = pkceCodeDraft,
+                                            onValueChange = { pkceCodeDraft = it },
+                                            label = { Text("Fallback: Paste localhost:8085 redirect URL or code") },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = {
+                                                    vm.completePkceSignIn(pkceCodeDraft)
+                                                    pkceCodeDraft = ""
+                                                },
+                                                enabled = pkceCodeDraft.isNotBlank()
+                                            ) {
+                                                Text("Complete Sign-In")
+                                            }
+                                            TextButton(onClick = { vm.cancelActiveOAuthFlow() }) {
+                                                Text("Cancel")
+                                            }
+                                        }
+                                    }
+
+                                    OutlinedTextField(
+                                        value = googleProjectId,
+                                        onValueChange = { googleProjectId = it },
+                                        label = { Text("Google Cloud Project ID (optional override)") },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+
+                                    HorizontalDivider()
+                                    Text("Or paste an existing Google OAuth Access Token", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                    OutlinedTextField(
+                                        value = googleManualToken,
+                                        onValueChange = { googleManualToken = it },
+                                        label = { Text("Google OAuth Access Token (ya29....)") },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            vm.saveGoogleManualToken(googleManualToken, googleProjectId)
+                                            googleManualToken = ""
+                                        },
+                                        enabled = googleManualToken.isNotBlank()
+                                    ) {
+                                        Text("Save Google OAuth Token")
+                                    }
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = geminiKey,
+                                onValueChange = { geminiKey = it },
+                                label = { Text("Google AI Studio API Key") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    ProviderKind.OLLAMA -> {
+                        if (activeAuthMode == AuthMode.SUBSCRIPTION) {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(ProviderKind.OLLAMA.subscriptionPlanLabel, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    Text(
+                                        "Routes to https://ollama.com/v1 using your Ollama Cloud Pro/Max subscription account token.",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedButton(onClick = { openExternalUrl("https://ollama.com/settings/keys") }) {
+                                        Text("Open ollama.com/settings/keys")
+                                    }
+                                    OutlinedTextField(
+                                        value = ollamaCloudKey,
+                                        onValueChange = { ollamaCloudKey = it },
+                                        label = { Text("Ollama Cloud Subscription Token (Encrypted)") },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = ollamaUrl,
+                                onValueChange = { ollamaUrl = it },
+                                label = { Text("Ollama LAN Base URL") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    ProviderKind.OPENROUTER -> {
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("OpenRouter Account (Prepaid Credits)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(
+                                    "OpenRouter bills per-token from account credits rather than a flat monthly subscription. Connect your account in 1 tap via OAuth or paste a key:",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    onClick = {
+                                        pkceCodeDraft = ""
+                                        vm.startOpenRouterOAuth { url -> openExternalUrl(url) }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Connect OpenRouter Account (OAuth)")
+                                }
+                                if (subState.activePkce?.provider == ProviderKind.OPENROUTER) {
+                                    OutlinedTextField(
+                                        value = pkceCodeDraft,
+                                        onValueChange = { pkceCodeDraft = it },
+                                        label = { Text("Fallback: Paste OpenRouter callback URL or code") },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                vm.completePkceSignIn(pkceCodeDraft)
+                                                pkceCodeDraft = ""
+                                            },
+                                            enabled = pkceCodeDraft.isNotBlank()
+                                        ) {
+                                            Text("Complete")
+                                        }
+                                        TextButton(onClick = { vm.cancelActiveOAuthFlow() }) {
+                                            Text("Cancel")
+                                        }
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = openrouterKey,
+                                    onValueChange = { openrouterKey = it },
+                                    label = { Text("OpenRouter API Key (Keystore Encrypted)") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+
+                    ProviderKind.LOCAL -> {
+                        Text(
+                            "On-Device Local mode runs zero-key deterministic phone tools completely offline.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Model ID + 1-tap Recommended Model Chips
+                if (provider != ProviderKind.LOCAL) {
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = { model = it },
+                        label = { Text("Model ID") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    val recommended = provider.recommendedModels(activeAuthMode)
+                    if (recommended.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            recommended.forEach { rec ->
+                                AssistChip(
+                                    onClick = { model = rec },
+                                    label = { Text(rec, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                OutlinedTextField(
+                    value = braveKey,
+                    onValueChange = { braveKey = it },
+                    label = { Text("Brave Search API Key (optional)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = mcpUrl,
+                    onValueChange = { mcpUrl = it },
+                    label = { Text("MCP HTTP Server URL (optional)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 Row(
                     Modifier.fillMaxWidth(),
@@ -801,8 +1384,23 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                 Button(
                     onClick = {
                         vm.saveSettings(
-                            mode, provider, model, anthropicKey, openaiKey, geminiKey,
-                            openrouterKey, ollamaUrl, braveKey, mcpUrl, gatewayUrl, tts
+                            engineMode = mode,
+                            provider = provider,
+                            model = model,
+                            anthropicKey = anthropicKey,
+                            anthropicSetupToken = anthropicSetupToken,
+                            openaiKey = openaiKey,
+                            geminiKey = geminiKey,
+                            googleProjectId = googleProjectId,
+                            googleOAuthClientId = googleOAuthClientId,
+                            googleOAuthClientSecret = googleOAuthClientSecret,
+                            openrouterKey = openrouterKey,
+                            ollamaUrl = ollamaUrl,
+                            ollamaCloudKey = ollamaCloudKey,
+                            braveKey = braveKey,
+                            mcpUrl = mcpUrl,
+                            gatewayUrl = gatewayUrl,
+                            ttsEnabled = tts
                         )
                         savedBanner = true
                     },
