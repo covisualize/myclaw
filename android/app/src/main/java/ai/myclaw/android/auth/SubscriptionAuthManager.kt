@@ -6,17 +6,13 @@ import ai.myclaw.android.model.OAuthCredentialRecord
 import ai.myclaw.android.model.OpenAiDeviceCodePrompt
 import ai.myclaw.android.model.PkceSessionState
 import ai.myclaw.android.model.ProviderKind
+import kotlinx.coroutines.runBlocking
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -31,6 +27,7 @@ class SubscriptionAuthManager(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
         .build(),
     private val openAiAuthBaseUrl: String = DEFAULT_OPENAI_AUTH_BASE_URL,
     private val anthropicAuthorizeUrl: String = DEFAULT_ANTHROPIC_AUTHORIZE_URL,
@@ -39,14 +36,105 @@ class SubscriptionAuthManager(
     private val googleTokenUrl: String = DEFAULT_GOOGLE_TOKEN_URL,
     private val googleUserInfoUrl: String = DEFAULT_GOOGLE_USERINFO_URL,
     private val googleCodeAssistEndpoints: List<String> = DEFAULT_GOOGLE_CODE_ASSIST_ENDPOINTS,
+    private val googlePublicClientSourceUrls: List<String> = DEFAULT_GOOGLE_PUBLIC_CLIENT_SOURCE_URLS,
     private val openRouterBaseUrl: String = DEFAULT_OPENROUTER_BASE_URL
 ) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val refreshLock = Any()
 
     // =========================================================================
-    // 1. OpenAI ChatGPT Subscription (Plus / Pro / Team — Device Code OAuth)
+    // 1. OpenAI ChatGPT Subscription (Browser PKCE OAuth + Device Code Fallback)
     // =========================================================================
+
+    /**
+     * Starts OpenAI's Authorization Code + PKCE browser flow (`localhost:1455/auth/callback`).
+     * Verified live: `auth.openai.com/oauth/authorize` requires a >=16-byte state token and
+     * redirects to `https://auth.openai.com/log-in` where the user signs in with ChatGPT.
+     */
+    fun startOpenAiPkce(): PkceSessionState {
+        val (verifier, challenge) = generatePkcePair()
+        val state = randomHex(16)
+        val authorizeBase = "${openAiAuthBaseUrl.trimEnd('/')}/oauth/authorize"
+        val query = buildQueryString(
+            "response_type" to "code",
+            "client_id" to OPENAI_CLIENT_ID,
+            "redirect_uri" to OPENAI_REDIRECT_URI,
+            "scope" to OPENAI_SCOPES,
+            "code_challenge" to challenge,
+            "code_challenge_method" to "S256",
+            "state" to state,
+            "id_token_add_organizations" to "true",
+            "codex_cli_simplified_flow" to "true",
+            "originator" to OPENAI_ORIGINATOR
+        )
+        return PkceSessionState(
+            provider = ProviderKind.OPENAI,
+            authorizeUrl = "$authorizeBase?$query",
+            codeVerifier = verifier,
+            state = state,
+            redirectUri = OPENAI_REDIRECT_URI
+        )
+    }
+
+    fun completeOpenAiPkce(rawCodeOrRedirectUrl: String, session: PkceSessionState): OAuthCredentialRecord {
+        val (code, returnedState) = parseCodeAndState(rawCodeOrRedirectUrl.trim())
+        require(code.isNotEmpty()) {
+            "No OpenAI authorization code found. Finish signing in with ChatGPT or paste the localhost:1455 redirect URL."
+        }
+        if (returnedState.isNotEmpty() && returnedState != session.state) {
+            throw IllegalStateException("OpenAI OAuth state mismatch — please start a fresh sign-in.")
+        }
+
+        val form = FormBody.Builder()
+            .add("grant_type", "authorization_code")
+            .add("client_id", OPENAI_CLIENT_ID)
+            .add("code", code)
+            .add("code_verifier", session.codeVerifier)
+            .add("redirect_uri", session.redirectUri)
+            .build()
+
+        val tokenReq = Request.Builder()
+            .url("${openAiAuthBaseUrl.trimEnd('/')}/oauth/token")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("originator", OPENAI_ORIGINATOR)
+            .header("User-Agent", OPENAI_ORIGINATOR)
+            .post(form)
+            .build()
+
+        http.newCall(tokenReq).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("OpenAI OAuth token exchange failed (HTTP ${resp.code}): ${raw.take(240)}")
+            }
+            val json = JSONObject(raw)
+            val access = json.optString("access_token", "").trim()
+            val idToken = json.optString("id_token", "").trim()
+            val refresh = json.optString("refresh_token", "").trim()
+            val expiresInSec = json.optLong("expires_in", 3600L).coerceAtLeast(60L)
+            if (access.isEmpty()) {
+                throw IllegalStateException("OpenAI OAuth response missing access_token.")
+            }
+            val accessClaims = extractOpenAiJwtClaims(access)
+            val idClaims = if (idToken.isNotEmpty()) extractOpenAiJwtClaims(idToken) else OpenAiJwtClaims("", "", null)
+            val accountId = accessClaims.accountId.ifEmpty { idClaims.accountId }
+            val email = accessClaims.email.ifEmpty { idClaims.email }
+            if (accountId.isEmpty()) {
+                throw IllegalStateException(
+                    "Signed in to OpenAI, but no ChatGPT Plus/Pro/Team subscription account ID was found on this account."
+                )
+            }
+            val record = OAuthCredentialRecord(
+                provider = ProviderKind.OPENAI,
+                accessToken = access,
+                refreshToken = refresh,
+                expiresAtMs = System.currentTimeMillis() + expiresInSec * 1000L,
+                accountId = accountId,
+                email = email
+            )
+            settings.saveOAuthCredential(record)
+            return record
+        }
+    }
 
     fun startOpenAiDeviceCode(): OpenAiDeviceCodePrompt {
         val body = JSONObject()
@@ -57,8 +145,8 @@ class SubscriptionAuthManager(
         val req = Request.Builder()
             .url("${openAiAuthBaseUrl.trimEnd('/')}/api/accounts/deviceauth/usercode")
             .header("Content-Type", "application/json")
-            .header("originator", "openclaw")
-            .header("User-Agent", "openclaw")
+            .header("originator", OPENAI_ORIGINATOR)
+            .header("User-Agent", OPENAI_ORIGINATOR)
             .post(body)
             .build()
 
@@ -359,6 +447,7 @@ class SubscriptionAuthManager(
                 val req = Request.Builder()
                     .url(endpoint)
                     .header("Content-Type", "application/json")
+                    .header("Accept", "application/json")
                     .header("User-Agent", ANTHROPIC_TOKEN_USER_AGENT)
                     .post(jsonBody.toRequestBody(jsonMedia))
                     .build()
@@ -399,16 +488,42 @@ class SubscriptionAuthManager(
     // 3. Google Gemini Subscription (Google One AI Pro / Gemini CLI OAuth)
     // =========================================================================
 
-    private fun requireGoogleOAuthClientConfig(): Pair<String, String> {
-        val clientId = settings.googleOAuthClientId.trim()
-        require(clientId.isNotEmpty()) {
-            "Enter your Google OAuth Client ID in Settings → Google Gemini → Subscription first (from Google Cloud Console Desktop OAuth or your Gemini CLI install)."
+    /**
+     * Resolves the Google installed-app OAuth client. If the user hasn't entered a custom
+     * Desktop OAuth Client ID, discovers the public installed-app client published in Google's
+     * Apache-2.0 `google-gemini/gemini-cli` repository at runtime and caches it in encrypted
+     * preferences so 1-tap browser sign-in works out of the box without shipping credentials.
+     */
+    fun ensureGoogleOAuthClientConfig(): Pair<String, String> {
+        val existingId = settings.googleOAuthClientId.trim()
+        if (existingId.isNotEmpty()) {
+            return existingId to settings.googleOAuthClientSecret.trim()
         }
-        return clientId to settings.googleOAuthClientSecret.trim()
+        for (sourceUrl in googlePublicClientSourceUrls) {
+            val parsed = runCatching {
+                val req = Request.Builder()
+                    .url(sourceUrl)
+                    .header("Accept", "text/plain, application/javascript, */*")
+                    .get()
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    extractGooglePublicInstalledClient(resp.body?.string().orEmpty())
+                }
+            }.getOrNull()
+            if (parsed != null) {
+                settings.googleOAuthClientId = parsed.first
+                settings.googleOAuthClientSecret = parsed.second
+                return parsed
+            }
+        }
+        throw IllegalStateException(
+            "Could not auto-discover the Google Gemini OAuth client (check your internet connection, or expand Advanced to paste a Google Desktop OAuth Client ID)."
+        )
     }
 
     fun startGooglePkce(): PkceSessionState {
-        val (clientId, _) = requireGoogleOAuthClientConfig()
+        val (clientId, _) = ensureGoogleOAuthClientConfig()
         val (verifier, challenge) = generatePkcePair()
         val state = randomBase64Url(24)
         val query = buildQueryString(
@@ -432,7 +547,7 @@ class SubscriptionAuthManager(
     }
 
     fun completeGooglePkce(rawCodeOrRedirectUrl: String, session: PkceSessionState): OAuthCredentialRecord {
-        val (clientId, clientSecret) = requireGoogleOAuthClientConfig()
+        val (clientId, clientSecret) = ensureGoogleOAuthClientConfig()
         val (code, returnedState) = parseCodeAndState(rawCodeOrRedirectUrl.trim())
         require(code.isNotEmpty()) { "No authorization code found. Approve in Google or paste the localhost redirect URL." }
         if (returnedState.isNotEmpty() && returnedState != session.state) {
@@ -514,7 +629,7 @@ class SubscriptionAuthManager(
                 ?: throw IllegalStateException("Google Gemini OAuth is not connected yet. Open Settings → Google Gemini → Subscription to sign in.")
 
             if (current.isExpired() && current.refreshToken.isNotBlank()) {
-                val (clientId, clientSecret) = requireGoogleOAuthClientConfig()
+                val (clientId, clientSecret) = ensureGoogleOAuthClientConfig()
                 val formBuilder = FormBody.Builder()
                     .add("client_id", clientId)
                     .add("grant_type", "refresh_token")
@@ -717,51 +832,21 @@ class SubscriptionAuthManager(
     }
 
     // =========================================================================
-    // On-Phone Loopback OAuth Callback Listener (127.0.0.1)
+    // On-Phone Loopback OAuth Callback Listener (127.0.0.1 / ::1)
     // =========================================================================
 
     /**
-     * Listens on `127.0.0.1:<port>` so when the phone's browser finishes OAuth and
-     * redirects to `http://localhost:<port>/...`, MyClaw captures the redirect URL
-     * automatically and serves a clean confirmation page.
+     * Convenience wrapper over [LoopbackOAuthServer] that handles Chrome pre-connects,
+     * `/favicon.ico`, and IPv4/IPv6 loopback cleanly.
      */
-    fun awaitLoopbackRedirectUrl(port: Int, timeoutMs: Int = 180_000): String? {
+    fun awaitLoopbackRedirectUrl(
+        port: Int,
+        timeoutMs: Int = 180_000,
+        callbackPath: String = "*"
+    ): String? {
         return runCatching {
-            ServerSocket(port, 1, InetAddress.getByName("127.0.0.1")).use { server ->
-                server.reuseAddress = true
-                server.soTimeout = timeoutMs
-                try {
-                    server.accept().use { client ->
-                        client.soTimeout = 10_000
-                        val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
-                        val requestLine = reader.readLine() ?: return@use null
-                        val pathAndQuery = requestLine.split(' ').getOrNull(1) ?: "/"
-                        val html = """
-                            <!doctype html>
-                            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-                            <title>MyClaw Connected</title>
-                            <style>body{background:#0f172a;color:#f8fafc;font-family:system-ui,sans-serif;padding:32px;text-align:center}
-                            .card{background:#1e293b;border-radius:16px;padding:24px;max-width:420px;margin:24px auto}
-                            h2{color:#4ade80;margin-top:0}</style></head>
-                            <body><div class="card"><h2>✓ MyClaw Connected</h2>
-                            <p>Authentication received on your phone. You can close this tab and return to the <b>MyClaw</b> app.</p>
-                            </div></body></html>
-                        """.trimIndent()
-                        val htmlBytes = html.toByteArray(StandardCharsets.UTF_8)
-                        val responseHeaders = "HTTP/1.1 200 OK\r\n" +
-                            "Content-Type: text/html; charset=utf-8\r\n" +
-                            "Content-Length: ${htmlBytes.size}\r\n" +
-                            "Connection: close\r\n\r\n"
-                        client.getOutputStream().apply {
-                            write(responseHeaders.toByteArray(StandardCharsets.UTF_8))
-                            write(htmlBytes)
-                            flush()
-                        }
-                        "http://localhost:$port$pathAndQuery"
-                    }
-                } catch (_: SocketTimeoutException) {
-                    null
-                }
+            LoopbackOAuthServer.start(port = port, callbackPath = callbackPath).use { server ->
+                runBlocking { server.awaitCallbackUrl(timeoutMs.toLong()) }
             }
         }.getOrNull()
     }
@@ -778,23 +863,36 @@ class SubscriptionAuthManager(
 
     companion object {
         const val OPENAI_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+        const val OPENAI_ORIGINATOR = "openclaw"
+        const val OPENAI_REDIRECT_PORT = 1455
+        const val OPENAI_CALLBACK_PATH = "/auth/callback"
+        const val OPENAI_REDIRECT_URI = "http://localhost:1455/auth/callback"
+        const val OPENAI_SCOPES = "openid profile email offline_access"
         const val DEFAULT_OPENAI_AUTH_BASE_URL = "https://auth.openai.com"
 
         const val ANTHROPIC_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
-        const val ANTHROPIC_REDIRECT_URI = "https://console.anthropic.com/oauth/code/callback"
-        const val ANTHROPIC_SCOPES = "org:create_api_key user:profile user:inference"
+        const val ANTHROPIC_REDIRECT_PORT = 53692
+        const val ANTHROPIC_CALLBACK_PATH = "/callback"
+        const val ANTHROPIC_REDIRECT_URI = "http://localhost:53692/callback"
+        const val ANTHROPIC_SCOPES =
+            "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
         const val ANTHROPIC_TOKEN_USER_AGENT = "axios/1.7.9"
         const val DEFAULT_ANTHROPIC_AUTHORIZE_URL = "https://claude.ai/oauth/authorize"
         val DEFAULT_ANTHROPIC_TOKEN_URLS = listOf(
-            "https://platform.claude.com/v1/oauth/token",
-            "https://console.anthropic.com/v1/oauth/token"
+            "https://platform.claude.com/v1/oauth/token"
         )
 
         const val GOOGLE_REDIRECT_PORT = 8085
+        const val GOOGLE_CALLBACK_PATH = "/oauth2callback"
         const val GOOGLE_REDIRECT_URI = "http://localhost:8085/oauth2callback"
+        const val GOOGLE_AI_STUDIO_KEYS_URL = "https://aistudio.google.com/apikey"
         const val DEFAULT_GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
         const val DEFAULT_GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
         const val DEFAULT_GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v1/userinfo?alt=json"
+        val DEFAULT_GOOGLE_PUBLIC_CLIENT_SOURCE_URLS = listOf(
+            "https://raw.githubusercontent.com/google-gemini/gemini-cli/main/packages/core/src/code_assist/oauth2.ts",
+            "https://unpkg.com/@google/gemini-cli-core/dist/src/code_assist/oauth2.js"
+        )
         val DEFAULT_GOOGLE_CODE_ASSIST_ENDPOINTS = listOf(
             "https://cloudcode-pa.googleapis.com",
             "https://daily-cloudcode-pa.sandbox.googleapis.com"
@@ -806,10 +904,28 @@ class SubscriptionAuthManager(
         )
 
         const val OPENROUTER_REDIRECT_PORT = 3000
+        const val OPENROUTER_CALLBACK_PATH = "/callback"
         const val OPENROUTER_REDIRECT_URI = "http://localhost:3000/callback"
         const val DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
+        const val OLLAMA_CLOUD_KEYS_URL = "https://ollama.com/settings/keys"
+
         private val secureRandom = SecureRandom()
+        private val googleClientIdAssignedRegex = Regex("""OAUTH_CLIENT_ID\s*=\s*["']([^"']+)["']""")
+        private val googleClientIdPatternRegex = Regex("""(\d+-[a-z0-9]+\.apps\.googleusercontent\.com)""")
+        private val googleClientSecretAssignedRegex = Regex("""OAUTH_CLIENT_SECRET\s*=\s*["']([^"']+)["']""")
+        private val googleClientSecretPatternRegex = Regex("""(GOCSPX-[A-Za-z0-9_-]+)""")
+
+        fun extractGooglePublicInstalledClient(source: String): Pair<String, String>? {
+            if (source.isBlank()) return null
+            val clientId = googleClientIdAssignedRegex.find(source)?.groupValues?.getOrNull(1)?.trim()
+                ?: googleClientIdPatternRegex.find(source)?.groupValues?.getOrNull(1)?.trim()
+                ?: return null
+            val clientSecret = googleClientSecretAssignedRegex.find(source)?.groupValues?.getOrNull(1)?.trim()
+                ?: googleClientSecretPatternRegex.find(source)?.groupValues?.getOrNull(1)?.trim()
+                .orEmpty()
+            return clientId to clientSecret
+        }
 
         fun generatePkcePair(): Pair<String, String> {
             val verifier = randomBase64Url(32)
@@ -825,6 +941,12 @@ class SubscriptionAuthManager(
             return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
         }
 
+        fun randomHex(byteCount: Int): String {
+            val bytes = ByteArray(byteCount)
+            secureRandom.nextBytes(bytes)
+            return bytes.joinToString("") { "%02x".format(it) }
+        }
+
         fun extractOpenAiJwtClaims(jwt: String): OpenAiJwtClaims {
             val parts = jwt.trim().split('.')
             if (parts.size != 3) return OpenAiJwtClaims("", "", null)
@@ -835,7 +957,14 @@ class SubscriptionAuthManager(
                 val obj = JSONObject(decoded)
                 val authObj = obj.optJSONObject("https://api.openai.com/auth")
                 val profileObj = obj.optJSONObject("https://api.openai.com/profile")
-                val accountId = authObj?.optString("chatgpt_account_id", "")?.trim().orEmpty()
+                val orgAccountId = authObj?.optJSONArray("organizations")
+                    ?.optJSONObject(0)
+                    ?.optString("id", "")
+                    ?.trim()
+                    .orEmpty()
+                val accountId = authObj?.optString("chatgpt_account_id", "")?.trim()
+                    ?.ifEmpty { orgAccountId }
+                    .orEmpty()
                 val email = profileObj?.optString("email", "")?.trim()
                     ?.ifEmpty { obj.optString("email", "").trim() }
                     .orEmpty()
@@ -846,13 +975,16 @@ class SubscriptionAuthManager(
 
         fun parseCodeAndState(input: String): Pair<String, String> {
             val clean = input.trim()
-            if (clean.startsWith("http://") || clean.startsWith("https://")) {
+            if (clean.startsWith("http://") || clean.startsWith("https://") || clean.startsWith("myclaw://")) {
                 return runCatching {
                     val uri = URI(clean)
                     val params = parseQueryParams(uri.rawQuery.orEmpty())
                     val error = params["error"]
                     if (!error.isNullOrBlank()) {
-                        throw IllegalStateException("OAuth error returned by provider: $error")
+                        val desc = params["error_description"]?.takeIf { it.isNotBlank() }
+                        throw IllegalStateException(
+                            "OAuth error returned by provider: ${if (desc != null) "$error ($desc)" else error}"
+                        )
                     }
                     (params["code"].orEmpty()) to (params["state"].orEmpty())
                 }.getOrElse { e ->
@@ -862,6 +994,10 @@ class SubscriptionAuthManager(
             }
             if (clean.contains("code=")) {
                 val params = parseQueryParams(clean.substringAfter('?'))
+                val error = params["error"]
+                if (!error.isNullOrBlank()) {
+                    throw IllegalStateException("OAuth error returned by provider: $error")
+                }
                 if (!params["code"].isNullOrBlank()) {
                     return params["code"].orEmpty() to params["state"].orEmpty()
                 }

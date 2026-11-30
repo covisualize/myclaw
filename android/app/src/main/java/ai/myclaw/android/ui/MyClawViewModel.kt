@@ -1,6 +1,8 @@
 package ai.myclaw.android.ui
 
 import ai.myclaw.android.AppContainer
+import ai.myclaw.android.auth.LoopbackOAuthServer
+import ai.myclaw.android.auth.OAuthKeepAliveService
 import ai.myclaw.android.auth.SubscriptionAuthManager
 import ai.myclaw.android.model.ApprovalDecision
 import ai.myclaw.android.model.AuthMode
@@ -20,6 +22,7 @@ import ai.myclaw.android.model.SubagentRunRecord
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -45,6 +48,8 @@ data class SubscriptionUiState(
 data class UiSnapshot(
     val agentName: String = "MyClaw",
     val engineMode: EngineMode = EngineMode.ON_DEVICE,
+    val activeProvider: ProviderKind = ProviderKind.AUTO,
+    val activeModelId: String = "",
     val activeModelLabel: String = "local:local-on-device",
     val sessions: List<SessionRecord> = emptyList(),
     val activeSessionId: String = "",
@@ -80,6 +85,7 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
 
     var onSpeakReply: ((String) -> Unit)? = null
     private var activeOAuthJob: Job? = null
+    private var activeLoopbackServer: LoopbackOAuthServer? = null
 
     init {
         refreshAll()
@@ -112,6 +118,8 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
             _ui.value = _ui.value.copy(
                 agentName = container.settings.agentName,
                 engineMode = container.settings.engineMode,
+                activeProvider = container.settings.providerKind,
+                activeModelId = container.settings.modelName,
                 activeModelLabel = container.llm.resolveActiveLabel(),
                 sessions = sessions,
                 activeSessionId = chosenId,
@@ -265,8 +273,11 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun cancelActiveOAuthFlow() {
+        activeLoopbackServer?.close()
+        activeLoopbackServer = null
         activeOAuthJob?.cancel()
         activeOAuthJob = null
+        OAuthKeepAliveService.stop(container.appContext)
         _ui.value = _ui.value.copy(
             subscription = _ui.value.subscription.copy(
                 openAiDevicePrompt = null,
@@ -277,7 +288,127 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
         )
     }
 
+    /**
+     * Automatically selects the newly authenticated provider + valid default model in encrypted
+     * settings so the user can switch straight to Chat without tapping a separate Save button.
+     */
+    private fun activateConnectedProvider(provider: ProviderKind, authMode: AuthMode) {
+        container.settings.providerKind = provider
+        if (provider.supportsSubscription) {
+            container.settings.setAuthMode(provider, authMode)
+        }
+        val recommended = provider.recommendedModels(authMode)
+        if (recommended.isNotEmpty() && container.settings.modelName !in recommended) {
+            container.settings.modelName = recommended.first()
+        }
+    }
+
+    /**
+     * Unified browser OAuth PKCE launcher:
+     * 1. Closes any prior listener & starts [OAuthKeepAliveService] so Android won't freeze us
+     *    while the user signs in or switches to an authenticator app for 2FA.
+     * 2. Binds [LoopbackOAuthServer] on `127.0.0.1` + `::1` BEFORE launching the browser tab.
+     * 3. Opens the authorize URL in Chrome Custom Tabs (falling back to default browser).
+     * 4. Awaits callback (or manual paste via [completePkceSignIn]) and exchanges the token.
+     */
+    private fun launchBrowserPkceFlow(
+        provider: ProviderKind,
+        port: Int,
+        callbackPath: String,
+        preparingStatus: String,
+        waitingStatus: String,
+        buildSession: () -> PkceSessionState,
+        onOpenBrowser: (String) -> Result<Unit>
+    ) {
+        activeLoopbackServer?.close()
+        activeLoopbackServer = null
+        activeOAuthJob?.cancel()
+
+        activeOAuthJob = viewModelScope.launch {
+            _ui.value = _ui.value.copy(
+                subscription = _ui.value.subscription.copy(
+                    openAiDevicePrompt = null,
+                    activePkce = null,
+                    isBusy = true,
+                    statusMessage = preparingStatus,
+                    errorMessage = null
+                )
+            )
+            OAuthKeepAliveService.start(container.appContext, provider.label)
+            var server: LoopbackOAuthServer? = null
+            try {
+                val (session, boundServer) = withContext(Dispatchers.IO) {
+                    val created = buildSession()
+                    val started = LoopbackOAuthServer.start(port = port, callbackPath = callbackPath)
+                    created to started
+                }
+                server = boundServer
+                activeLoopbackServer = boundServer
+
+                _ui.value = _ui.value.copy(
+                    subscription = _ui.value.subscription.copy(
+                        openAiDevicePrompt = null,
+                        activePkce = session,
+                        isBusy = true,
+                        statusMessage = waitingStatus,
+                        errorMessage = null
+                    )
+                )
+
+                onOpenBrowser(session.authorizeUrl).getOrThrow()
+
+                val callbackUrl = withContext(Dispatchers.IO) {
+                    boundServer.awaitCallbackUrl(timeoutMs = 180_000L)
+                }
+                boundServer.close()
+                if (activeLoopbackServer === boundServer) activeLoopbackServer = null
+
+                if (callbackUrl != null) {
+                    withContext(Dispatchers.IO) {
+                        completePkceInternal(callbackUrl, session)
+                    }
+                } else {
+                    _ui.value = _ui.value.copy(
+                        subscription = _ui.value.subscription.copy(
+                            isBusy = false,
+                            statusMessage = null,
+                            errorMessage = "Browser sign-in timed out after 3 minutes. Tap Sign In to try again, or paste the callback URL below."
+                        )
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _ui.value = _ui.value.copy(
+                    subscription = _ui.value.subscription.copy(
+                        isBusy = false,
+                        statusMessage = null,
+                        errorMessage = err.message ?: "${provider.label} browser sign-in failed."
+                    )
+                )
+            } finally {
+                server?.close()
+                if (activeLoopbackServer === server) activeLoopbackServer = null
+                OAuthKeepAliveService.stop(container.appContext)
+            }
+        }
+    }
+
+    fun startOpenAiPkceSignIn(onOpenBrowser: (String) -> Result<Unit>) {
+        launchBrowserPkceFlow(
+            provider = ProviderKind.OPENAI,
+            port = SubscriptionAuthManager.OPENAI_REDIRECT_PORT,
+            callbackPath = SubscriptionAuthManager.OPENAI_CALLBACK_PATH,
+            preparingStatus = "Opening ChatGPT sign-in in your browser…",
+            waitingStatus = "Sign in with ChatGPT in the browser — MyClaw will connect automatically when you finish.",
+            buildSession = { container.authManager.startOpenAiPkce() },
+            onOpenBrowser = onOpenBrowser
+        )
+    }
+
     fun startOpenAiDeviceSignIn(onCodeReady: (OpenAiDeviceCodePrompt) -> Unit) {
+        activeLoopbackServer?.close()
+        activeLoopbackServer = null
         activeOAuthJob?.cancel()
         activeOAuthJob = viewModelScope.launch {
             _ui.value = _ui.value.copy(
@@ -288,6 +419,7 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
                     activePkce = null
                 )
             )
+            OAuthKeepAliveService.start(container.appContext, ProviderKind.OPENAI.label)
             try {
                 val prompt = withContext(Dispatchers.IO) {
                     container.authManager.startOpenAiDeviceCode()
@@ -296,7 +428,7 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
                     subscription = _ui.value.subscription.copy(
                         openAiDevicePrompt = prompt,
                         isBusy = true,
-                        statusMessage = "Enter code ${prompt.userCode} on OpenAI, then return to MyClaw — waiting for approval…"
+                        statusMessage = "Code ${prompt.userCode} copied — enter it in your browser, then return to MyClaw."
                     )
                 )
                 onCodeReady(prompt)
@@ -309,11 +441,7 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
                         container.authManager.pollOpenAiDeviceCodeOnce(prompt)
                     }
                     if (record != null) {
-                        if (container.settings.providerKind == ProviderKind.OPENAI || container.settings.providerKind == ProviderKind.AUTO) {
-                            if (!container.settings.modelName.startsWith("gpt-5")) {
-                                container.settings.modelName = "gpt-5.4"
-                            }
-                        }
+                        activateConnectedProvider(ProviderKind.OPENAI, AuthMode.SUBSCRIPTION)
                         _ui.value = _ui.value.copy(
                             subscription = readSubscriptionSnapshot().copy(
                                 openAiDevicePrompt = null,
@@ -330,18 +458,21 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
                     subscription = _ui.value.subscription.copy(
                         openAiDevicePrompt = null,
                         isBusy = false,
-                        errorMessage = "Device code expired before approval. Tap 'Sign in with ChatGPT' to try again."
+                        errorMessage = "Device code expired before approval. Tap 'Sign in with ChatGPT in Browser' instead."
                     )
                 )
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (err: Throwable) {
-                if (!isActive) return@launch
                 _ui.value = _ui.value.copy(
                     subscription = _ui.value.subscription.copy(
                         openAiDevicePrompt = null,
                         isBusy = false,
-                        errorMessage = err.message ?: "OpenAI sign-in failed."
+                        errorMessage = err.message ?: "OpenAI device sign-in failed."
                     )
                 )
+            } finally {
+                OAuthKeepAliveService.stop(container.appContext)
             }
         }
     }
@@ -350,6 +481,7 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { container.authManager.saveOpenAiManualToken(accessToken, refreshToken) }
                 .onSuccess { rec ->
+                    activateConnectedProvider(ProviderKind.OPENAI, AuthMode.SUBSCRIPTION)
                     _ui.value = _ui.value.copy(
                         subscription = readSubscriptionSnapshot().copy(
                             statusMessage = "Saved ChatGPT Subscription token (${rec.accountId.take(10)}).",
@@ -368,28 +500,26 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun startAnthropicPkceSignIn(onOpenBrowser: (String) -> Unit) {
-        activeOAuthJob?.cancel()
-        val session = container.authManager.startAnthropicPkce()
-        _ui.value = _ui.value.copy(
-            subscription = _ui.value.subscription.copy(
-                openAiDevicePrompt = null,
-                activePkce = session,
-                isBusy = false,
-                statusMessage = "Approve in Claude, copy the code shown on screen, and paste it below.",
-                errorMessage = null
-            )
+    fun startAnthropicPkceSignIn(onOpenBrowser: (String) -> Result<Unit>) {
+        launchBrowserPkceFlow(
+            provider = ProviderKind.ANTHROPIC,
+            port = SubscriptionAuthManager.ANTHROPIC_REDIRECT_PORT,
+            callbackPath = SubscriptionAuthManager.ANTHROPIC_CALLBACK_PATH,
+            preparingStatus = "Opening Claude sign-in in your browser…",
+            waitingStatus = "Approve in Claude — MyClaw is listening on localhost:53692 to connect automatically (or paste the redirect URL below).",
+            buildSession = { container.authManager.startAnthropicPkce() },
+            onOpenBrowser = onOpenBrowser
         )
-        onOpenBrowser(session.authorizeUrl)
     }
 
     fun saveAnthropicSetupToken(token: String) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { container.authManager.saveAnthropicSetupToken(token) }
                 .onSuccess {
+                    activateConnectedProvider(ProviderKind.ANTHROPIC, AuthMode.SUBSCRIPTION)
                     _ui.value = _ui.value.copy(
                         subscription = readSubscriptionSnapshot().copy(
-                            statusMessage = "Claude Pro/Max setup-token saved!",
+                            statusMessage = "Claude Pro/Max setup-token saved & activated!",
                             errorMessage = null
                         )
                     )
@@ -408,46 +538,28 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
     fun startGoogleGeminiOAuth(
         clientId: String,
         clientSecret: String,
-        onOpenBrowser: (String) -> Unit
+        onOpenBrowser: (String) -> Result<Unit>
     ) {
-        activeOAuthJob?.cancel()
-        container.settings.googleOAuthClientId = clientId
-        container.settings.googleOAuthClientSecret = clientSecret
-        val session = runCatching { container.authManager.startGooglePkce() }.getOrElse { err ->
-            _ui.value = _ui.value.copy(
-                subscription = _ui.value.subscription.copy(
-                    isBusy = false,
-                    errorMessage = err.message ?: "Enter your Google OAuth Client ID first."
-                )
-            )
-            return
+        if (clientId.isNotBlank()) {
+            container.settings.googleOAuthClientId = clientId.trim()
+            container.settings.googleOAuthClientSecret = clientSecret.trim()
         }
-        _ui.value = _ui.value.copy(
-            subscription = _ui.value.subscription.copy(
-                openAiDevicePrompt = null,
-                activePkce = session,
-                isBusy = true,
-                statusMessage = "Approve in Google — MyClaw is listening on localhost:8085 (or paste the redirect URL below).",
-                errorMessage = null
-            )
+        launchBrowserPkceFlow(
+            provider = ProviderKind.GEMINI,
+            port = SubscriptionAuthManager.GOOGLE_REDIRECT_PORT,
+            callbackPath = SubscriptionAuthManager.GOOGLE_CALLBACK_PATH,
+            preparingStatus = "Preparing Google Gemini sign-in…",
+            waitingStatus = "Sign in with Google in the browser — MyClaw will connect automatically when you approve.",
+            buildSession = { container.authManager.startGooglePkce() },
+            onOpenBrowser = onOpenBrowser
         )
-        activeOAuthJob = viewModelScope.launch(Dispatchers.IO) {
-            // Start loopback listener before browser finishes redirect
-            val redirectUrl = container.authManager.awaitLoopbackRedirectUrl(
-                port = SubscriptionAuthManager.GOOGLE_REDIRECT_PORT,
-                timeoutMs = 180_000
-            )
-            if (redirectUrl != null && isActive) {
-                completePkceInternal(redirectUrl, session)
-            }
-        }
-        onOpenBrowser(session.authorizeUrl)
     }
 
     fun saveGoogleManualToken(accessToken: String, projectId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { container.authManager.saveGoogleManualToken(accessToken, projectId) }
                 .onSuccess { rec ->
+                    activateConnectedProvider(ProviderKind.GEMINI, AuthMode.SUBSCRIPTION)
                     _ui.value = _ui.value.copy(
                         subscription = readSubscriptionSnapshot().copy(
                             statusMessage = "Connected Google Gemini OAuth token${rec.projectId.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()}!",
@@ -466,35 +578,59 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun startOpenRouterOAuth(onOpenBrowser: (String) -> Unit) {
-        activeOAuthJob?.cancel()
-        val session = container.authManager.startOpenRouterPkce()
+    fun startOpenRouterOAuth(onOpenBrowser: (String) -> Result<Unit>) {
+        launchBrowserPkceFlow(
+            provider = ProviderKind.OPENROUTER,
+            port = SubscriptionAuthManager.OPENROUTER_REDIRECT_PORT,
+            callbackPath = SubscriptionAuthManager.OPENROUTER_CALLBACK_PATH,
+            preparingStatus = "Opening OpenRouter sign-in in your browser…",
+            waitingStatus = "Approve in OpenRouter — MyClaw will provision and save your key automatically.",
+            buildSession = { container.authManager.startOpenRouterPkce() },
+            onOpenBrowser = onOpenBrowser
+        )
+    }
+
+    fun saveOllamaCloudToken(rawToken: String) {
+        val clean = rawToken.trim()
+        if (clean.isEmpty()) {
+            _ui.value = _ui.value.copy(
+                subscription = _ui.value.subscription.copy(
+                    errorMessage = "Sign in on ollama.com/settings/keys in the browser, copy your token, and paste it here."
+                )
+            )
+            return
+        }
+        container.settings.ollamaCloudApiKey = clean
+        activateConnectedProvider(ProviderKind.OLLAMA, AuthMode.SUBSCRIPTION)
         _ui.value = _ui.value.copy(
-            subscription = _ui.value.subscription.copy(
-                openAiDevicePrompt = null,
-                activePkce = session,
-                isBusy = true,
-                statusMessage = "Approve in OpenRouter — MyClaw is listening on localhost:3000 (or paste the callback URL below).",
+            subscription = readSubscriptionSnapshot().copy(
+                statusMessage = "Connected Ollama Cloud Subscription!",
                 errorMessage = null
             )
         )
-        activeOAuthJob = viewModelScope.launch(Dispatchers.IO) {
-            val redirectUrl = container.authManager.awaitLoopbackRedirectUrl(
-                port = SubscriptionAuthManager.OPENROUTER_REDIRECT_PORT,
-                timeoutMs = 180_000
-            )
-            if (redirectUrl != null && isActive) {
-                completePkceInternal(redirectUrl, session)
-            }
-        }
-        onOpenBrowser(session.authorizeUrl)
+        refreshAll()
     }
 
     fun completePkceSignIn(rawCodeOrUrl: String) {
+        val trimmed = rawCodeOrUrl.trim()
+        if (trimmed.isEmpty()) return
+        val server = activeLoopbackServer
+        if (server != null && !server.isClosed) {
+            server.completeManually(trimmed)
+            return
+        }
         val session = _ui.value.subscription.activePkce ?: return
         activeOAuthJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
-            completePkceInternal(rawCodeOrUrl, session)
+            completePkceInternal(trimmed, session)
+        }
+    }
+
+    fun handleOAuthReturnIntent(uriString: String) {
+        if (uriString.contains("code=") || uriString.contains("error=")) {
+            completePkceSignIn(uriString)
+        } else {
+            refreshAll()
         }
     }
 
@@ -502,18 +638,26 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
         _ui.value = _ui.value.copy(
             subscription = _ui.value.subscription.copy(
                 isBusy = true,
-                statusMessage = "Exchanging authorization code…",
+                statusMessage = "Exchanging authorization code with ${session.provider.label}…",
                 errorMessage = null
             )
         )
         runCatching {
             when (session.provider) {
+                ProviderKind.OPENAI -> {
+                    val rec = container.authManager.completeOpenAiPkce(rawCodeOrUrl, session)
+                    activateConnectedProvider(ProviderKind.OPENAI, AuthMode.SUBSCRIPTION)
+                    val label = rec.email.ifBlank { rec.accountId.take(10) }
+                    "Connected ChatGPT Subscription ($label)!"
+                }
                 ProviderKind.ANTHROPIC -> {
                     val rec = container.authManager.completeAnthropicPkce(rawCodeOrUrl, session)
+                    activateConnectedProvider(ProviderKind.ANTHROPIC, AuthMode.SUBSCRIPTION)
                     "Connected Claude Pro/Max Subscription${rec.email.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()}!"
                 }
                 ProviderKind.GEMINI -> {
                     val rec = container.authManager.completeGooglePkce(rawCodeOrUrl, session)
+                    activateConnectedProvider(ProviderKind.GEMINI, AuthMode.SUBSCRIPTION)
                     val info = listOfNotNull(
                         rec.email.takeIf { it.isNotBlank() },
                         rec.projectId.takeIf { it.isNotBlank() }?.let { "project $it" }
@@ -522,6 +666,7 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
                 }
                 ProviderKind.OPENROUTER -> {
                     container.authManager.completeOpenRouterPkce(rawCodeOrUrl, session)
+                    activateConnectedProvider(ProviderKind.OPENROUTER, AuthMode.API_KEY)
                     "OpenRouter account connected & key saved!"
                 }
                 else -> "Connected!"
@@ -540,6 +685,7 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
             _ui.value = _ui.value.copy(
                 subscription = _ui.value.subscription.copy(
                     isBusy = false,
+                    statusMessage = null,
                     errorMessage = err.message ?: "OAuth sign-in failed."
                 )
             )
@@ -603,7 +749,10 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
     }
 
     override fun onCleared() {
+        activeLoopbackServer?.close()
+        activeLoopbackServer = null
         activeOAuthJob?.cancel()
+        OAuthKeepAliveService.stop(container.appContext)
         super.onCleared()
     }
 

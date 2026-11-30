@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.ConcurrentHashMap
 
 class AppContainer(app: Application) {
+    val appContext = app.applicationContext
     val settings = SecureSettingsStore(app)
     val authManager = SubscriptionAuthManager(settings)
     val db = MyClawDatabase(app)

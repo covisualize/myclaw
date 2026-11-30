@@ -381,4 +381,114 @@ class SubscriptionAuthAndTransportTest {
             pool.shutdownNow()
         }
     }
+
+    @Test
+    fun openAiBrowserPkceFlowUsesPort1455LongHexStateAndExchangesToken() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val settings = SecureSettingsStore(ctx)
+        val jwt = buildTestJwt("acct_browser_pkce_77", "browser-user@example.com")
+        var capturedTokenForm = ""
+
+        val mockHttp = buildMockHttp { req, body ->
+            when (req.url.encodedPath) {
+                "/oauth/token" -> {
+                    capturedTokenForm = body
+                    200 to JSONObject()
+                        .put("access_token", jwt)
+                        .put("refresh_token", "rt_browser_pkce_1")
+                        .put("expires_in", 3600)
+                        .toString()
+                }
+                else -> 404 to "{}"
+            }
+        }
+
+        val auth = SubscriptionAuthManager(settings = settings, http = mockHttp)
+        val session = auth.startOpenAiPkce()
+        assertEquals("http://localhost:1455/auth/callback", session.redirectUri)
+        assertEquals(32, session.state.length) // >=16 random bytes hex required by auth.openai.com
+        assertTrue(session.authorizeUrl.startsWith("https://auth.openai.com/oauth/authorize?"))
+        assertTrue(session.authorizeUrl.contains("codex_cli_simplified_flow=true"))
+        assertTrue(session.authorizeUrl.contains("id_token_add_organizations=true"))
+
+        val record = auth.completeOpenAiPkce(
+            "http://localhost:1455/auth/callback?code=oai_pkce_code_1&state=${session.state}",
+            session
+        )
+        assertEquals("acct_browser_pkce_77", record.accountId)
+        assertEquals("browser-user@example.com", record.email)
+        assertTrue(capturedTokenForm.contains("grant_type=authorization_code"))
+        assertTrue(capturedTokenForm.contains("code=oai_pkce_code_1"))
+    }
+
+    @Test
+    fun loopbackServerSurvivesChromeSpeculativePreconnectFaviconAndRebind() {
+        val freePort = ServerSocket(0).use { it.localPort }
+
+        // First bind, then immediately re-bind on the exact same port (simulating retry/cancel)
+        val first = ai.myclaw.android.auth.LoopbackOAuthServer.start(freePort, "/auth/callback")
+        assertFalse(first.isClosed)
+        val second = ai.myclaw.android.auth.LoopbackOAuthServer.start(freePort, "/auth/callback")
+        assertTrue(first.isClosed)
+
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val waitFuture = pool.submit<String?> {
+                kotlinx.coroutines.runBlocking { second.awaitCallbackUrl(5_000L) }
+            }
+
+            // 1. Chrome speculative empty TCP pre-connect (opens and immediately closes)
+            java.net.Socket("127.0.0.1", freePort).close()
+
+            // 2. Browser requests /favicon.ico -> 404, server MUST keep waiting for real callback
+            val fav = URL("http://127.0.0.1:$freePort/favicon.ico").openConnection() as HttpURLConnection
+            assertEquals(404, fav.responseCode)
+            fav.disconnect()
+
+            // 3. Real OAuth redirect arrives with code & state -> 200 HTML with myclaw://oauth/callback
+            val cb = URL("http://127.0.0.1:$freePort/auth/callback?code=chrome_ok_9&state=s99")
+                .openConnection() as HttpURLConnection
+            assertEquals(200, cb.responseCode)
+            val html = cb.inputStream.bufferedReader().use { it.readText() }
+            assertTrue(html.contains("myclaw://oauth/callback"))
+            cb.disconnect()
+
+            val resultUrl = waitFuture.get(5, TimeUnit.SECONDS)
+            assertEquals("http://localhost:$freePort/auth/callback?code=chrome_ok_9&state=s99", resultUrl)
+        } finally {
+            second.close()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun googleGeminiAutoDiscoversInstalledClientWhenBlankAndAnthropicUsesLocalhostCallback() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val settings = SecureSettingsStore(ctx)
+        settings.googleOAuthClientId = ""
+        settings.googleOAuthClientSecret = ""
+
+        val mockHttp = buildMockHttp { req, _ ->
+            when (req.url.encodedPath) {
+                "/gemini-cli/oauth2.ts" -> 200 to """
+                    const OAUTH_CLIENT_ID = "998877-autotestclient.apps.googleusercontent.com";
+                    const OAUTH_CLIENT_SECRET = "synthetic_test_installed_secret";
+                """.trimIndent()
+                else -> 404 to "{}"
+            }
+        }
+
+        val auth = SubscriptionAuthManager(
+            settings = settings,
+            http = mockHttp,
+            googlePublicClientSourceUrls = listOf("https://example.test/gemini-cli/oauth2.ts")
+        )
+        val googleSession = auth.startGooglePkce()
+        assertTrue(googleSession.authorizeUrl.contains("998877-autotestclient.apps.googleusercontent.com"))
+        assertEquals("http://localhost:8085/oauth2callback", googleSession.redirectUri)
+
+        val anthropicSession = auth.startAnthropicPkce()
+        assertEquals("http://localhost:53692/callback", anthropicSession.redirectUri)
+        assertTrue(anthropicSession.authorizeUrl.contains("claude.ai/oauth/authorize"))
+    }
 }

@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
         }
 
         extractSharedIntent(intent)?.let { sharedIncomingText = it }
+        extractOAuthCallbackUri(intent)?.let { vm.handleOAuthReturnIntent(it) }
 
         setContent {
             MyClawApp(
@@ -93,7 +94,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         extractSharedIntent(intent)?.let { sharedIncomingText = it }
+        extractOAuthCallbackUri(intent)?.let { uriStr ->
+            val app = application as MyClawApplication
+            val vm = ViewModelProvider(this, MyClawViewModel.factory(app.container))[MyClawViewModel::class.java]
+            vm.handleOAuthReturnIntent(uriStr)
+        }
     }
 
     override fun onDestroy() {
@@ -107,6 +114,18 @@ class MainActivity : ComponentActivity() {
     private fun extractSharedIntent(intent: Intent?): String? {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             return intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        return null
+    }
+
+    private fun extractOAuthCallbackUri(intent: Intent?): String? {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val data = intent.data ?: return null
+            if (data.scheme.equals("myclaw", ignoreCase = true) &&
+                data.host.equals("oauth", ignoreCase = true)
+            ) {
+                return data.toString()
+            }
         }
         return null
     }

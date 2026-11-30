@@ -6,17 +6,17 @@ A standalone **Android personal AI assistant (`android/`)** and **TypeScript mul
 
 ## 📱 Install on Your Android Phone
 
-1. **Direct Phone Download:** Tap **[Download MyClaw-Android-v0.2.0.apk](https://github.com/covisualize/myclaw/raw/v0.2.0/releases/MyClaw-Android-v0.2.0.apk)** (or open the **[v0.2.0 Release](https://github.com/covisualize/myclaw/releases/tag/v0.2.0)**) on your Android phone.
-2. Tap the downloaded APK to install/update directly in-place over `v0.1.1` (signed with the same release certificate).
-3. Launch **MyClaw** — open **Settings** to sign in with your existing **Subscriptions** (**ChatGPT Plus/Pro/Team**, **Claude Pro/Max**, **Google Gemini OAuth**, **Ollama Cloud**), use **API Keys** (including 1-tap **OpenRouter** OAuth PKCE), run **100% on-device offline**, or connect to a remote **MyClaw Gateway** over WebSocket (`ws://` / `wss://`).
+1. **Direct Phone Download:** Tap **[Download MyClaw-Android-v0.2.1.apk](https://github.com/covisualize/myclaw/raw/v0.2.1/releases/MyClaw-Android-v0.2.1.apk)** (or open the **[v0.2.1 Release](https://github.com/covisualize/myclaw/releases/tag/v0.2.1)**) on your Android phone.
+2. Tap the downloaded APK to install/update directly in-place over `v0.2.0` / `v0.1.1` (signed with the same release certificate).
+3. Launch **MyClaw** — open **Settings** and tap **Sign in … in Browser** on any provider (**ChatGPT Plus/Pro/Team**, **Claude Pro/Max**, **Google Gemini**, **OpenRouter**, **Ollama Cloud**) to sign in via Chrome Custom Tabs and return automatically connected, or run **100% on-device offline**.
 
 ### Android App Capabilities (`android/`)
-- **Subscription & API-Key Multi-Provider Auth (`SubscriptionAuthManager.kt`, `LlmProviderClient.kt`)**:
-  - **OpenAI ChatGPT Subscription (Plus / Pro / Team)**: Native in-app **Device Code OAuth** (`auth.openai.com`) + automatic token refresh + `chatgpt.com/backend-api/codex/responses` SSE inference (`gpt-5.4`, `gpt-5.1-codex`, `gpt-5-codex-mini`).
-  - **Anthropic Claude Subscription (Pro / Max)**: In-app **Claude PKCE OAuth** + `claude setup-token` (`sk-ant-oat01-...`) support with Bearer auth, auto refresh, and Claude Code identity headers (`claude-sonnet-4-6`, `claude-opus-4-7`).
-  - **Google Gemini Subscription (Google One AI Pro / Gemini CLI OAuth)**: In-app **Google OAuth PKCE** with on-phone `localhost:8085` loopback callback capture + `loadCodeAssist` project discovery + `cloudcode-pa.googleapis.com` `v1internal` inference.
-  - **Ollama Cloud Subscription & Self-Hosted LAN**: Toggle between **Ollama Cloud** (`https://ollama.com/v1`) and self-hosted LAN Ollama.
-  - **OpenRouter**: 1-tap **OAuth PKCE** (`localhost:3000`) or manual API key (prepaid credits).
+- **1-Tap Browser OAuth & Subscription Auth (`SubscriptionAuthManager.kt`, `LoopbackOAuthServer.kt`, `OAuthBrowserLauncher.kt`)**:
+  - **OpenAI ChatGPT Subscription (Plus / Pro / Team)**: 1-tap **Browser PKCE OAuth** (`auth.openai.com/oauth/authorize` → `localhost:1455/auth/callback`) via Chrome Custom Tabs + Device Code fallback + `chatgpt.com/backend-api/codex/responses` SSE inference (`gpt-5.4`, `gpt-5.1-codex`, `gpt-5-codex-mini`).
+  - **Anthropic Claude Subscription (Pro / Max)**: 1-tap **Browser PKCE OAuth** (`claude.ai/oauth/authorize` → `localhost:53692/callback`) + `claude setup-token` (`sk-ant-oat01-...`) with Bearer auth, auto refresh, and Claude Code identity headers (`claude-sonnet-4-6`, `claude-opus-4-7`).
+  - **Google Gemini Subscription (Google One AI Pro / Gemini CLI OAuth)**: 1-tap **Browser PKCE OAuth** (`accounts.google.com` → `localhost:8085/oauth2callback`) with automatic public installed-app client discovery + `loadCodeAssist` project provisioning + `cloudcode-pa.googleapis.com` `v1internal` inference.
+  - **Ollama Cloud Subscription & Self-Hosted LAN**: Open `ollama.com/settings/keys` in Chrome Custom Tabs + 1-tap **Connect Ollama Cloud Token** (`https://ollama.com/v1`), or route to self-hosted LAN Ollama.
+  - **OpenRouter**: 1-tap **Browser PKCE OAuth** (`openrouter.ai/auth` → `localhost:3000/callback`) via Chrome Custom Tabs or manual API key.
 - **Hybrid Execution Engine**:
   - **On-Device Agent Mode**: Runs the full conversation & tool-calling loop natively on your phone (`OnDeviceAgentRunner.kt`) with byte-stable per-session system prompts (`cache_control: {"type": "ephemeral"}` on Anthropic) and deterministically sorted tool schemas.
   - **Gateway Bridge Mode**: Live WebSocket sync (`GatewaySyncClient.kt`) to your self-hosted MyClaw Gateway, including **approving or denying remote server shell commands directly from your phone**.

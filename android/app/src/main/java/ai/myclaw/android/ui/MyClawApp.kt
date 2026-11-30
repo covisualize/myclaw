@@ -1,5 +1,7 @@
 package ai.myclaw.android.ui
 
+import ai.myclaw.android.auth.OAuthBrowserLauncher
+import ai.myclaw.android.auth.SubscriptionAuthManager
 import ai.myclaw.android.model.ApprovalDecision
 import ai.myclaw.android.model.AuthMode
 import ai.myclaw.android.model.ChatMessage
@@ -10,8 +12,6 @@ import ai.myclaw.android.model.ProviderKind
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -732,12 +732,13 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
     var anthropicSetupToken by remember { mutableStateOf(s.anthropicSetupToken) }
     var openaiKey by remember { mutableStateOf(s.openaiApiKey) }
     var openaiManualToken by remember { mutableStateOf("") }
-    var showOpenAiManual by remember { mutableStateOf(false) }
+    var showOpenAiAlt by remember { mutableStateOf(false) }
     var geminiKey by remember { mutableStateOf(s.geminiApiKey) }
     var googleProjectId by remember { mutableStateOf(s.googleCustomProjectId) }
     var googleOAuthClientId by remember { mutableStateOf(s.googleOAuthClientId) }
     var googleOAuthClientSecret by remember { mutableStateOf(s.googleOAuthClientSecret) }
     var googleManualToken by remember { mutableStateOf("") }
+    var showGoogleAdvanced by remember { mutableStateOf(false) }
     var openrouterKey by remember { mutableStateOf(s.openrouterApiKey) }
     var ollamaUrl by remember { mutableStateOf(s.ollamaBaseUrl) }
     var ollamaCloudKey by remember { mutableStateOf(s.ollamaCloudApiKey) }
@@ -750,20 +751,21 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
     var selectedLicense by remember { mutableStateOf<LicenseNotice?>(null) }
     var showLicensesList by remember { mutableStateOf(false) }
 
-    // Keep OpenRouter key field in sync if populated via OAuth PKCE callback
-    LaunchedEffect(subState.statusMessage) {
-        if (s.openrouterApiKey.isNotBlank() && openrouterKey != s.openrouterApiKey) {
-            openrouterKey = s.openrouterApiKey
+    // Keep local Settings fields synced whenever an OAuth sign-in auto-activates a provider/model/key
+    LaunchedEffect(subState.statusMessage, ui.activeProvider, ui.activeModelId) {
+        if (subState.statusMessage != null) {
+            provider = s.providerKind
+            model = s.modelName
+            if (s.openrouterApiKey.isNotBlank()) openrouterKey = s.openrouterApiKey
+            if (s.googleOAuthClientId.isNotBlank()) googleOAuthClientId = s.googleOAuthClientId
+            if (s.googleOAuthClientSecret.isNotBlank()) googleOAuthClientSecret = s.googleOAuthClientSecret
         }
     }
 
+    fun launchBrowserForOAuth(url: String): Result<Unit> = OAuthBrowserLauncher.open(ctx, url)
+
     fun openExternalUrl(url: String) {
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ctx.startActivity(intent)
-        }
+        OAuthBrowserLauncher.open(ctx, url)
     }
 
     fun copyToClipboard(label: String, text: String) {
@@ -965,17 +967,57 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                                         }
                                     } else {
                                         Text(
-                                            "Sign in directly on your phone with your ChatGPT Plus, Pro, or Team subscription using OpenAI Device Code OAuth (no API billing required).",
+                                            "Tap below to open OpenAI in your browser, sign in with your ChatGPT Plus, Pro, or Team account, and automatically return connected.",
                                             fontSize = 12.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            pkceCodeDraft = ""
+                                            vm.startOpenAiPkceSignIn { url -> launchBrowserForOAuth(url) }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            if (connected != null) "Reconnect ChatGPT in Browser"
+                                            else "Sign in with ChatGPT in Browser"
+                                        )
+                                    }
+
+                                    if (subState.activePkce?.provider == ProviderKind.OPENAI) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(onClick = {
+                                                subState.activePkce.authorizeUrl.let { openExternalUrl(it) }
+                                            }) {
+                                                Text("Re-open Browser")
+                                            }
+                                            TextButton(onClick = { vm.cancelActiveOAuthFlow() }) {
+                                                Text("Cancel")
+                                            }
+                                        }
+                                        OutlinedTextField(
+                                            value = pkceCodeDraft,
+                                            onValueChange = { pkceCodeDraft = it },
+                                            label = { Text("Fallback: Paste localhost:1455 redirect URL if needed") },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        if (pkceCodeDraft.isNotBlank()) {
+                                            Button(onClick = {
+                                                vm.completePkceSignIn(pkceCodeDraft)
+                                                pkceCodeDraft = ""
+                                            }) {
+                                                Text("Complete ChatGPT Sign-In")
+                                            }
+                                        }
                                     }
 
                                     val devicePrompt = subState.openAiDevicePrompt
                                     if (devicePrompt != null) {
                                         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))) {
                                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Text("One-Time Device Code", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text("One-Time Device Code (copied)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                 Text(
                                                     devicePrompt.userCode,
                                                     fontSize = 24.sp,
@@ -984,45 +1026,39 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                                                     color = Color(0xFFFF8A65)
                                                 )
                                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    Button(
-                                                        onClick = {
-                                                            copyToClipboard("OpenAI Device Code", devicePrompt.userCode)
-                                                            openExternalUrl(devicePrompt.verificationUrl)
-                                                        }
-                                                    ) {
-                                                        Text("Copy Code & Open OpenAI")
+                                                    Button(onClick = {
+                                                        copyToClipboard("OpenAI Device Code", devicePrompt.userCode)
+                                                        openExternalUrl(devicePrompt.verificationUrl)
+                                                    }) {
+                                                        Text("Open OpenAI Device Page")
                                                     }
                                                     TextButton(onClick = { vm.cancelActiveOAuthFlow() }) {
                                                         Text("Cancel")
                                                     }
                                                 }
-                                                Text(
-                                                    "Waiting for approval… return to MyClaw after confirming.",
-                                                    fontSize = 11.sp,
-                                                    color = Color(0xFF93C5FD)
-                                                )
                                             }
                                         }
-                                    } else {
-                                        Button(
+                                    }
+
+                                    TextButton(onClick = { showOpenAiAlt = !showOpenAiAlt }) {
+                                        Text(
+                                            if (showOpenAiAlt) "Hide alternative sign-in options"
+                                            else "Alternative: Device code or manual token",
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    if (showOpenAiAlt) {
+                                        OutlinedButton(
                                             onClick = {
                                                 vm.startOpenAiDeviceSignIn { prompt ->
                                                     copyToClipboard("OpenAI Device Code", prompt.userCode)
+                                                    openExternalUrl(prompt.verificationUrl)
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Text(if (connected != null) "Reconnect ChatGPT Subscription" else "Sign in with ChatGPT Subscription")
+                                            Text("Use 1-Time Device Code in Browser")
                                         }
-                                    }
-
-                                    TextButton(onClick = { showOpenAiManual = !showOpenAiManual }) {
-                                        Text(
-                                            if (showOpenAiManual) "Hide manual OAuth token paste" else "Already have a ChatGPT OAuth token? Paste manually",
-                                            fontSize = 11.sp
-                                        )
-                                    }
-                                    if (showOpenAiManual) {
                                         OutlinedTextField(
                                             value = openaiManualToken,
                                             onValueChange = { openaiManualToken = it },
@@ -1030,10 +1066,13 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                                             visualTransformation = PasswordVisualTransformation(),
                                             modifier = Modifier.fillMaxWidth()
                                         )
-                                        OutlinedButton(onClick = {
-                                            vm.saveOpenAiManualToken(openaiManualToken, "")
-                                            openaiManualToken = ""
-                                        }) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                vm.saveOpenAiManualToken(openaiManualToken, "")
+                                                openaiManualToken = ""
+                                            },
+                                            enabled = openaiManualToken.isNotBlank()
+                                        ) {
                                             Text("Save Manual Token")
                                         }
                                     }
@@ -1066,7 +1105,7 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                                         }
                                     } else {
                                         Text(
-                                            "Use your Claude Pro or Max subscription via browser OAuth sign-in OR paste a `claude setup-token` (`sk-ant-oat01-...`).",
+                                            "Tap below to open Claude in your browser, sign in with your Claude Pro or Max account, and return automatically connected.",
                                             fontSize = 12.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -1075,32 +1114,39 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                                     Button(
                                         onClick = {
                                             pkceCodeDraft = ""
-                                            vm.startAnthropicPkceSignIn { url -> openExternalUrl(url) }
+                                            vm.startAnthropicPkceSignIn { url -> launchBrowserForOAuth(url) }
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text("Sign in with Claude Pro / Max (OAuth)")
+                                        Text(
+                                            if (connected != null) "Reconnect Claude in Browser"
+                                            else "Sign in with Claude in Browser"
+                                        )
                                     }
 
                                     if (subState.activePkce?.provider == ProviderKind.ANTHROPIC) {
-                                        OutlinedTextField(
-                                            value = pkceCodeDraft,
-                                            onValueChange = { pkceCodeDraft = it },
-                                            label = { Text("Paste Claude authorization code (code#state)") },
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Button(
-                                                onClick = {
-                                                    vm.completePkceSignIn(pkceCodeDraft)
-                                                    pkceCodeDraft = ""
-                                                },
-                                                enabled = pkceCodeDraft.isNotBlank()
-                                            ) {
-                                                Text("Complete Sign-In")
+                                            OutlinedButton(onClick = {
+                                                subState.activePkce.authorizeUrl.let { openExternalUrl(it) }
+                                            }) {
+                                                Text("Re-open Browser")
                                             }
                                             TextButton(onClick = { vm.cancelActiveOAuthFlow() }) {
                                                 Text("Cancel")
+                                            }
+                                        }
+                                        OutlinedTextField(
+                                            value = pkceCodeDraft,
+                                            onValueChange = { pkceCodeDraft = it },
+                                            label = { Text("Fallback: Paste redirect URL or authorization code") },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        if (pkceCodeDraft.isNotBlank()) {
+                                            Button(onClick = {
+                                                vm.completePkceSignIn(pkceCodeDraft)
+                                                pkceCodeDraft = ""
+                                            }) {
+                                                Text("Complete Claude Sign-In")
                                             }
                                         }
                                     }
@@ -1146,25 +1192,11 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                                         }
                                     } else {
                                         Text(
-                                            "Sign in with your Google account using a Google Cloud Desktop OAuth Client ID (or Gemini CLI OAuth client). MyClaw catches the localhost:8085 redirect on your phone.",
+                                            "Tap below to open Google Sign-In in your browser, approve with your Google account, and automatically return connected.",
                                             fontSize = 12.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-
-                                    OutlinedTextField(
-                                        value = googleOAuthClientId,
-                                        onValueChange = { googleOAuthClientId = it },
-                                        label = { Text("Google OAuth Client ID") },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = googleOAuthClientSecret,
-                                        onValueChange = { googleOAuthClientSecret = it },
-                                        label = { Text("Google OAuth Client Secret (optional)") },
-                                        visualTransformation = PasswordVisualTransformation(),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
 
                                     Button(
                                         onClick = {
@@ -1172,64 +1204,96 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                                             vm.startGoogleGeminiOAuth(
                                                 clientId = googleOAuthClientId,
                                                 clientSecret = googleOAuthClientSecret
-                                            ) { url -> openExternalUrl(url) }
+                                            ) { url -> launchBrowserForOAuth(url) }
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(if (connected != null) "Reconnect Google Gemini OAuth" else "Sign in with Google Gemini OAuth")
+                                        Text(
+                                            if (connected != null) "Reconnect Google in Browser"
+                                            else "Sign in with Google in Browser"
+                                        )
                                     }
 
                                     if (subState.activePkce?.provider == ProviderKind.GEMINI) {
-                                        OutlinedTextField(
-                                            value = pkceCodeDraft,
-                                            onValueChange = { pkceCodeDraft = it },
-                                            label = { Text("Fallback: Paste localhost:8085 redirect URL or code") },
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Button(
-                                                onClick = {
-                                                    vm.completePkceSignIn(pkceCodeDraft)
-                                                    pkceCodeDraft = ""
-                                                },
-                                                enabled = pkceCodeDraft.isNotBlank()
-                                            ) {
-                                                Text("Complete Sign-In")
+                                            OutlinedButton(onClick = {
+                                                subState.activePkce.authorizeUrl.let { openExternalUrl(it) }
+                                            }) {
+                                                Text("Re-open Browser")
                                             }
                                             TextButton(onClick = { vm.cancelActiveOAuthFlow() }) {
                                                 Text("Cancel")
                                             }
                                         }
+                                        OutlinedTextField(
+                                            value = pkceCodeDraft,
+                                            onValueChange = { pkceCodeDraft = it },
+                                            label = { Text("Fallback: Paste localhost:8085 redirect URL if needed") },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        if (pkceCodeDraft.isNotBlank()) {
+                                            Button(onClick = {
+                                                vm.completePkceSignIn(pkceCodeDraft)
+                                                pkceCodeDraft = ""
+                                            }) {
+                                                Text("Complete Google Sign-In")
+                                            }
+                                        }
                                     }
 
-                                    OutlinedTextField(
-                                        value = googleProjectId,
-                                        onValueChange = { googleProjectId = it },
-                                        label = { Text("Google Cloud Project ID (optional override)") },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-
-                                    HorizontalDivider()
-                                    Text("Or paste an existing Google OAuth Access Token", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                                    OutlinedTextField(
-                                        value = googleManualToken,
-                                        onValueChange = { googleManualToken = it },
-                                        label = { Text("Google OAuth Access Token (ya29....)") },
-                                        visualTransformation = PasswordVisualTransformation(),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedButton(
-                                        onClick = {
-                                            vm.saveGoogleManualToken(googleManualToken, googleProjectId)
-                                            googleManualToken = ""
-                                        },
-                                        enabled = googleManualToken.isNotBlank()
-                                    ) {
-                                        Text("Save Google OAuth Token")
+                                    TextButton(onClick = { showGoogleAdvanced = !showGoogleAdvanced }) {
+                                        Text(
+                                            if (showGoogleAdvanced) "Hide advanced Google OAuth options"
+                                            else "Advanced: Custom OAuth Client / Project ID / Manual Token",
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    if (showGoogleAdvanced) {
+                                        OutlinedTextField(
+                                            value = googleOAuthClientId,
+                                            onValueChange = { googleOAuthClientId = it },
+                                            label = { Text("Custom Google OAuth Client ID (optional)") },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = googleOAuthClientSecret,
+                                            onValueChange = { googleOAuthClientSecret = it },
+                                            label = { Text("Custom Google OAuth Client Secret (optional)") },
+                                            visualTransformation = PasswordVisualTransformation(),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = googleProjectId,
+                                            onValueChange = { googleProjectId = it },
+                                            label = { Text("Google Cloud Project ID (optional override)") },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedTextField(
+                                            value = googleManualToken,
+                                            onValueChange = { googleManualToken = it },
+                                            label = { Text("Google OAuth Access Token (ya29....)") },
+                                            visualTransformation = PasswordVisualTransformation(),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                vm.saveGoogleManualToken(googleManualToken, googleProjectId)
+                                                googleManualToken = ""
+                                            },
+                                            enabled = googleManualToken.isNotBlank()
+                                        ) {
+                                            Text("Save Google OAuth Token")
+                                        }
                                     }
                                 }
                             }
                         } else {
+                            OutlinedButton(
+                                onClick = { openExternalUrl(SubscriptionAuthManager.GOOGLE_AI_STUDIO_KEYS_URL) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Get Free Gemini Key in Browser (AI Studio)")
+                            }
                             OutlinedTextField(
                                 value = geminiKey,
                                 onValueChange = { geminiKey = it },
@@ -1245,13 +1309,27 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(ProviderKind.OLLAMA.subscriptionPlanLabel, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                    Text(
-                                        "Routes to https://ollama.com/v1 using your Ollama Cloud Pro/Max subscription account token.",
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    OutlinedButton(onClick = { openExternalUrl("https://ollama.com/settings/keys") }) {
-                                        Text("Open ollama.com/settings/keys")
+                                    val connected = subState.summaries[ProviderKind.OLLAMA]
+                                    if (connected != null) {
+                                        Text("✓ $connected", color = Color(0xFF4ADE80), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        OutlinedButton(onClick = {
+                                            vm.signOutSubscription(ProviderKind.OLLAMA)
+                                            ollamaCloudKey = ""
+                                        }) {
+                                            Text("Sign Out Ollama Cloud")
+                                        }
+                                    } else {
+                                        Text(
+                                            "Sign in to ollama.com in your browser, copy your Cloud Subscription token, and tap Connect below.",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { openExternalUrl(SubscriptionAuthManager.OLLAMA_CLOUD_KEYS_URL) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Sign in to Ollama in Browser")
                                     }
                                     OutlinedTextField(
                                         value = ollamaCloudKey,
@@ -1260,6 +1338,13 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                                         visualTransformation = PasswordVisualTransformation(),
                                         modifier = Modifier.fillMaxWidth()
                                     )
+                                    OutlinedButton(
+                                        onClick = { vm.saveOllamaCloudToken(ollamaCloudKey) },
+                                        enabled = ollamaCloudKey.isNotBlank(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Connect Ollama Cloud Token")
+                                    }
                                 }
                             }
                         } else {
@@ -1275,40 +1360,47 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                     ProviderKind.OPENROUTER -> {
                         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("OpenRouter Account (Prepaid Credits)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text("OpenRouter Account (1-Tap Browser Sign-In)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Text(
-                                    "OpenRouter bills per-token from account credits rather than a flat monthly subscription. Connect your account in 1 tap via OAuth or paste a key:",
+                                    "Tap below to sign in to OpenRouter in your browser — MyClaw automatically receives and encrypts your key when you approve.",
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Button(
                                     onClick = {
                                         pkceCodeDraft = ""
-                                        vm.startOpenRouterOAuth { url -> openExternalUrl(url) }
+                                        vm.startOpenRouterOAuth { url -> launchBrowserForOAuth(url) }
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Connect OpenRouter Account (OAuth)")
+                                    Text(
+                                        if (openrouterKey.isNotBlank()) "Reconnect OpenRouter in Browser"
+                                        else "Sign in with OpenRouter in Browser"
+                                    )
                                 }
                                 if (subState.activePkce?.provider == ProviderKind.OPENROUTER) {
-                                    OutlinedTextField(
-                                        value = pkceCodeDraft,
-                                        onValueChange = { pkceCodeDraft = it },
-                                        label = { Text("Fallback: Paste OpenRouter callback URL or code") },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = {
-                                                vm.completePkceSignIn(pkceCodeDraft)
-                                                pkceCodeDraft = ""
-                                            },
-                                            enabled = pkceCodeDraft.isNotBlank()
-                                        ) {
-                                            Text("Complete")
+                                        OutlinedButton(onClick = {
+                                            subState.activePkce.authorizeUrl.let { openExternalUrl(it) }
+                                        }) {
+                                            Text("Re-open Browser")
                                         }
                                         TextButton(onClick = { vm.cancelActiveOAuthFlow() }) {
                                             Text("Cancel")
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = pkceCodeDraft,
+                                        onValueChange = { pkceCodeDraft = it },
+                                        label = { Text("Fallback: Paste localhost:3000 callback URL if needed") },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (pkceCodeDraft.isNotBlank()) {
+                                        Button(onClick = {
+                                            vm.completePkceSignIn(pkceCodeDraft)
+                                            pkceCodeDraft = ""
+                                        }) {
+                                            Text("Complete OpenRouter Sign-In")
                                         }
                                     }
                                 }
