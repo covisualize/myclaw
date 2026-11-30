@@ -34,11 +34,33 @@ jobs:
           gradle-version: "8.8"
       - name: Run unit tests & assemble APK
         working-directory: android
-        run: gradle :app:testReleaseUnitTest :app:assembleRelease --console=plain
+        run: gradle :app:testReleaseUnitTest :app:assembleRelease :app:assemblePreview --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: MyClaw-Android-APK
           path: android/app/build/outputs/apk/release/*.apk
+      - name: Verify and name the side-by-side preview
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk=app/build/outputs/apk/preview/app-preview.apk
+          "$tools/apksigner" verify --print-certs "$apk" > preview-signing.txt
+          "$tools/aapt" dump badging "$apk" > preview-badging.txt
+          grep -F "package: name='ai.myclaw.android.preview'" preview-badging.txt
+          grep -F "application-label:'MyClaw Preview'" preview-badging.txt
+          version=$(sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p" preview-badging.txt)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-preview$ ]]
+          mkdir -p preview-output
+          cp "$apk" "preview-output/MyClaw-Android-v$version.apk"
+          cp preview-signing.txt preview-badging.txt preview-output/
+          (cd preview-output; sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyClaw-Android-Preview
+          path: android/preview-output/
+          if-no-files-found: error
       - name: Attach verified APK to GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         env:

@@ -10,6 +10,12 @@ A standalone **Android personal AI assistant (`android/`)** and **TypeScript mul
 2. Tap the downloaded APK to install/update directly in-place over `v0.2.0` / `v0.1.1` (signed with the same release certificate).
 3. Launch **MyClaw** — open **Settings** and tap **Sign in … in Browser** on any provider (**ChatGPT Plus/Pro/Team**, **Claude Pro/Max**, **Google Gemini**, **OpenRouter**, **Ollama Cloud**) to sign in via Chrome Custom Tabs and return automatically connected, or run **100% on-device offline**.
 
+**v0.2.2 Preview:** the Android preview APK builds from the current source and
+contains the chat model picker. It installs separately as **MyClaw Preview**
+and does not move or replace the chats, credentials, or settings in the existing
+app. A signed production upgrade requires the original MyClaw release key.
+Do not uninstall v0.2.1 to install the preview.
+
 ### Android App Capabilities (`android/`)
 - **1-Tap Browser OAuth & Subscription Auth (`SubscriptionAuthManager.kt`, `LoopbackOAuthServer.kt`, `OAuthBrowserLauncher.kt`)**:
   - **OpenAI ChatGPT Subscription (Plus / Pro / Team)**: 1-tap **Browser PKCE OAuth** (`auth.openai.com/oauth/authorize` → `localhost:1455/auth/callback`) via Chrome Custom Tabs + Device Code fallback + `chatgpt.com/backend-api/codex/responses` SSE inference (`gpt-5.4`, `gpt-5.1-codex`, `gpt-5-codex-mini`).
