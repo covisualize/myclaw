@@ -2,6 +2,7 @@ package ai.myclaw.android.cron
 
 import ai.myclaw.android.MyClawApplication
 import ai.myclaw.android.agent.CronWorkScheduler
+import ai.myclaw.android.data.MyClawDatabase
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -26,6 +27,8 @@ class PhoneCronWorker(
     override suspend fun doWork(): Result {
         val jobId = inputData.getString("job_id") ?: return Result.failure()
         val app = applicationContext as? MyClawApplication ?: return Result.retry()
+        if (!app.isContainerReady) return Result.retry()
+
         val container = app.container
         val job = container.db.listCronJobs().firstOrNull { it.id == jobId } ?: return Result.success()
 
@@ -48,15 +51,17 @@ class PhoneCronWorker(
         const val CHANNEL_ID = "myclaw_automations"
 
         fun ensureNotificationChannel(context: Context) {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "MyClaw Scheduled Automations",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Results from recurring MyClaw background agent routines"
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "MyClaw Scheduled Automations",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Results from recurring MyClaw background agent routines"
+                }
+                nm.createNotificationChannel(channel)
             }
-            nm.createNotificationChannel(channel)
         }
 
         fun postCronNotification(context: Context, title: String, body: String) {
@@ -68,7 +73,7 @@ class PhoneCronWorker(
                 if (!granted) return
             }
             ensureNotificationChannel(context)
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val notif = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle("MyClaw · $title")
@@ -81,13 +86,15 @@ class PhoneCronWorker(
     }
 }
 
-class WorkManagerCronScheduler(private val context: Context) : CronWorkScheduler {
+class WorkManagerCronScheduler(
+    context: Context,
+    private val db: MyClawDatabase
+) : CronWorkScheduler {
     private val appContext = context.applicationContext
 
     override fun syncAllJobs() {
-        val app = appContext as? MyClawApplication ?: return
-        val wm = WorkManager.getInstance(appContext)
-        val jobs = app.container.db.listCronJobs()
+        val wm = runCatching { WorkManager.getInstance(appContext) }.getOrNull() ?: return
+        val jobs = db.listCronJobs()
 
         for (job in jobs) {
             val uniqueName = "myclaw_cron_${job.id}"
@@ -106,9 +113,10 @@ class WorkManagerCronScheduler(private val context: Context) : CronWorkScheduler
     }
 
     fun runNow(jobId: String) {
+        val wm = runCatching { WorkManager.getInstance(appContext) }.getOrNull() ?: return
         val req = OneTimeWorkRequestBuilder<PhoneCronWorker>()
             .setInputData(workDataOf("job_id" to jobId))
             .build()
-        WorkManager.getInstance(appContext).enqueue(req)
+        wm.enqueue(req)
     }
 }

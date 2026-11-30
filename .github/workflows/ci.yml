@@ -44,6 +44,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ -f releases/MyClaw-Android-v0.1.0.apk ]; then
-            gh release upload "${GITHUB_REF_NAME}" releases/MyClaw-Android-v0.1.0.apk releases/MyClaw-Android-v0.1.0.apk.sha256 --clobber || true
+          shopt -s nullglob
+          files=(releases/MyClaw-Android-*.apk releases/MyClaw-Android-*.apk.sha256)
+          if [ ${#files[@]} -gt 0 ]; then
+            gh release upload "${GITHUB_REF_NAME}" "${files[@]}" --clobber || true
           fi

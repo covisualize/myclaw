@@ -46,28 +46,30 @@ class MainActivity : ComponentActivity() {
     ) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
             ) {
-                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                runCatching { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
             }
         }
 
         val app = application as MyClawApplication
         val vm = ViewModelProvider(this, MyClawViewModel.factory(app.container))[MyClawViewModel::class.java]
 
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.getDefault()
+        runCatching {
+            tts = TextToSpeech(this) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    tts?.language = Locale.getDefault()
+                }
             }
         }
         vm.onSpeakReply = { reply ->
             val plain = reply.replace(Regex("[*`#_]+"), "")
-            tts?.speak(plain.take(500), TextToSpeech.QUEUE_FLUSH, null, "myclaw_reply")
+            runCatching { tts?.speak(plain.take(500), TextToSpeech.QUEUE_FLUSH, null, "myclaw_reply") }
         }
 
         extractSharedIntent(intent)?.let { sharedIncomingText = it }
@@ -95,8 +97,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        tts?.stop()
-        tts?.shutdown()
+        runCatching {
+            tts?.stop()
+            tts?.shutdown()
+        }
         super.onDestroy()
     }
 

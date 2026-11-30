@@ -12,6 +12,7 @@ import ai.myclaw.android.model.ApprovalDecision
 import ai.myclaw.android.model.PendingApproval
 import ai.myclaw.android.skills.PhoneSkillManager
 import android.app.Application
+import androidx.work.Configuration
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,7 +25,9 @@ class AppContainer(app: Application) {
     val skills = PhoneSkillManager(app.filesDir, db)
     val llm = LlmProviderClient(settings)
     val gatewayClient = GatewaySyncClient()
-    val cronScheduler = WorkManagerCronScheduler(app)
+    // Pass `db` directly so `WorkManagerCronScheduler` never reaches back into `MyClawApplication.container`
+    // while `AppContainer` is still under construction.
+    val cronScheduler = WorkManagerCronScheduler(app, db)
 
     private val pendingDeferred = ConcurrentHashMap<String, CompletableDeferred<ApprovalDecision>>()
     private val _localApprovals = MutableStateFlow<List<PendingApproval>>(emptyList())
@@ -57,7 +60,6 @@ class AppContainer(app: Application) {
         runner = OnDeviceAgentRunner(db, skills, llm, tools)
         PhoneCronWorker.ensureNotificationChannel(app)
         db.ensureDefaultSession(llm.resolveActiveLabel())
-        cronScheduler.syncAllJobs()
     }
 
     fun resolveLocalApproval(id: String, decision: ApprovalDecision) {
@@ -65,12 +67,19 @@ class AppContainer(app: Application) {
     }
 }
 
-class MyClawApplication : Application() {
+class MyClawApplication : Application(), Configuration.Provider {
     lateinit var container: AppContainer
         private set
+
+    val isContainerReady: Boolean
+        get() = ::container.isInitialized
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().build()
 
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        container.cronScheduler.syncAllJobs()
     }
 }
