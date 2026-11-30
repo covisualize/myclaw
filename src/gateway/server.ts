@@ -3,6 +3,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
+import { controlRequestAllowed, isLoopbackHost } from "./access.js";
+import { OpenClawBridge } from "./openclaw-bridge.js";
+import { normalizeRunTerminalOutcome } from "../agents/terminal-outcome.js";
+import { randomUUID } from "node:crypto";
 import { AgentRunner } from "../agents/agent-runner.js";
 import { ApprovalManager, type ApprovalDecision } from "../approvals/approval-manager.js";
 import { DiscordAdapter } from "../channels/discord.js";
@@ -39,6 +43,16 @@ export async function startGatewayServer(params: {
   portOverride?: number;
 }): Promise<GatewayRuntime> {
   const { config } = params;
+  const host = config.gateway.host;
+  if (!isLoopbackHost(host)) throw new Error("Gateway must bind to loopback; use an authenticated TLS proxy for remote access.");
+  const controlToken = process.env.MYCLAW_GATEWAY_TOKEN?.trim() ?? "";
+  if (controlToken && !/^[A-Za-z0-9_-]{32,}$/.test(controlToken)) {
+    throw new Error("MYCLAW_GATEWAY_TOKEN must contain at least 32 URL-safe characters.");
+  }
+  const openClaw = OpenClawBridge.fromEnv();
+  const namespace = openClaw ? "openclaw-" : "";
+  const isWebSession = (s: { channelId: string; peerId: string }) =>
+    s.channelId === "webchat" && s.peerId.startsWith("openclaw-") === !!openClaw;
   const paths = resolvePaths(params.explicitHome, config);
   const store = new SqliteStore(paths.stateDbPath);
   const skills = new SkillManager(paths.skillsDir, paths.soulPath, store);
@@ -76,20 +90,30 @@ export async function startGatewayServer(params: {
   cronRef = cron;
 
   // Ensure a default webchat session exists so Control UI opens ready to chat
-  store.getOrCreateBoundSession({
+  const defaultSession = store.getOrCreateBoundSession({
     channelId: "webchat",
-    peerId: "default",
-    model: config.llm.model,
+    peerId: `${namespace}default`,
+    model: openClaw ? "openclaw/default" : config.llm.model,
     title: "Personal Assistant"
   });
 
   const uiPublicDir = resolveUiPublicDir();
-  const clients = new Set<WebSocket>();
+  const clients = new Map<WebSocket, string>();
+  const getWebSession = (id: string) => {
+    const session = store.getSession(id);
+    return session && isWebSession(session) ? session : undefined;
+  };
+  const createWebSession = (title?: string, model?: string) => store.createSession({
+    channelId: "webchat",
+    peerId: `${namespace}web_${randomUUID()}`,
+    model: openClaw ? "openclaw/default" : model || config.llm.model,
+    title: title?.trim() || "New Conversation"
+  });
 
-  const broadcast = (payload: Record<string, unknown>) => {
+  const broadcast = (payload: Record<string, unknown>, sessionId?: string) => {
     const raw = JSON.stringify(payload);
-    for (const ws of clients) {
-      if (ws.readyState === WebSocket.OPEN) {
+    for (const [ws, watched] of clients) {
+      if ((!sessionId || watched === sessionId) && ws.readyState === WebSocket.OPEN) {
         ws.send(raw);
       }
     }
@@ -99,10 +123,11 @@ export async function startGatewayServer(params: {
     const resolvedProvider = resolveProvider(config.llm);
     return {
       agentName: config.agentName,
-      provider: resolvedProvider.kind,
-      model: resolvedProvider.model,
+      provider: openClaw ? "openclaw" : resolvedProvider.kind,
+      model: openClaw ? "openclaw/default" : resolvedProvider.model,
       approvalMode: config.approvals.mode,
-      sessions: store.listSessions(30),
+      defaultSessionId: defaultSession.id,
+      sessions: store.listSessions(100).filter(isWebSession).slice(0, 30),
       memories: store.searchMemories(undefined, 25),
       skills: skills.listSkills().map((s) => ({
         name: s.name,
@@ -113,7 +138,7 @@ export async function startGatewayServer(params: {
       })),
       cronJobs: store.listCronJobs(),
       subagentRuns: store.listSubagentRuns(20),
-      pendingApprovals: approvals.listPending(),
+      pendingApprovals: approvals.listPending().filter(req => getWebSession(req.sessionId)),
       approvalRules: store.listApprovalRules(),
       channels: [
         { id: "webchat", displayName: "Web Control UI", enabled: true, connected: true, detail: "WebSocket active" },
@@ -131,20 +156,25 @@ export async function startGatewayServer(params: {
   });
 
   approvals.on("approval_requested", (request) => {
-    broadcast({ type: "approval.requested", request });
+    if (getWebSession(request.sessionId)) broadcast({ type: "approval.requested", request }, request.sessionId);
   });
   approvals.on("approval_resolved", (evt) => {
-    broadcast({ type: "approval.resolved", ...evt });
+    if (evt.request && getWebSession(evt.request.sessionId)) broadcast({ type: "approval.resolved", ...evt }, evt.request.sessionId);
     broadcast({ type: "gateway.snapshot", state: buildSnapshot() });
   });
-  runner.on("token", (evt) => broadcast({ type: "chat.token", ...evt }));
-  runner.on("tool_started", (evt) => broadcast({ type: "chat.tool_start", ...evt }));
-  runner.on("tool_finished", (evt) => broadcast({ type: "chat.tool_end", ...evt }));
+  runner.on("token", (evt) => broadcast({ type: "chat.token", ...evt }, evt.sessionId));
+  runner.on("tool_started", (evt) => broadcast({ type: "chat.tool_start", ...evt }, evt.sessionId));
+  runner.on("tool_finished", (evt) => broadcast({ type: "chat.tool_end", ...evt }, evt.sessionId));
   runner.on("subagent_started", () => broadcast({ type: "gateway.snapshot", state: buildSnapshot() }));
   runner.on("subagent_completed", () => broadcast({ type: "gateway.snapshot", state: buildSnapshot() }));
 
   const server = createServer(async (req, res) => {
     try {
+      const path = new URL(req.url ?? "/", "http://localhost").pathname;
+      if (!["/webhooks/slack", "/webhooks/whatsapp"].includes(path) && !controlRequestAllowed(req, controlToken)) {
+        sendJson(res, 403, { error: "Gateway control access denied" });
+        return;
+      }
       await handleHttpRequest(req, res, {
         config,
         store,
@@ -156,6 +186,8 @@ export async function startGatewayServer(params: {
         slack,
         whatsapp,
         uiPublicDir,
+        getWebSession,
+        createWebSession,
         buildSnapshot,
         broadcast
       });
@@ -165,9 +197,16 @@ export async function startGatewayServer(params: {
     }
   });
 
-  const wss = new WebSocketServer({ server, path: "/ws" });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+  server.on("upgrade", (req, socket, head) => {
+    if (req.url !== "/ws" || !controlRequestAllowed(req, controlToken)) {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, ws => wss.emit("connection", ws));
+  });
   wss.on("connection", (ws) => {
-    clients.add(ws);
+    clients.set(ws, defaultSession.id);
     ws.send(JSON.stringify({ type: "gateway.snapshot", state: buildSnapshot() }));
 
     ws.on("close", () => {
@@ -180,21 +219,29 @@ export async function startGatewayServer(params: {
         const type = String(msg.type ?? "");
 
         if (type === "session.create") {
-          const created = store.createSession({
-            channelId: "webchat",
-            peerId: `web_${Date.now().toString(36)}`,
-            model: config.llm.model,
-            title: typeof msg.title === "string" && msg.title.trim() ? msg.title.trim() : "New Conversation"
-          });
+          const created = createWebSession(typeof msg.title === "string" ? msg.title : undefined);
+          clients.set(ws, created.id);
           ws.send(JSON.stringify({ type: "session.created", session: created }));
           broadcast({ type: "gateway.snapshot", state: buildSnapshot() });
+          return;
+        }
+
+        if (type === "session.watch") {
+          const session = getWebSession(String(msg.sessionId ?? ""));
+          if (!session) throw new Error("Unknown webchat session");
+          clients.set(ws, session.id);
+          ws.send(JSON.stringify({ type: "session.history", sessionId: session.id,
+            messages: store.getSessionMessages(session.id) }));
           return;
         }
 
         if (type === "approval.resolve") {
           const id = String(msg.approvalId ?? "");
           const decision = String(msg.decision ?? "deny") as ApprovalDecision;
-          approvals.resolveApproval(id, decision, "web-ui");
+          const sessionId = clients.get(ws);
+          if (!sessionId || !approvals.resolveApproval(id, decision, "gateway-operator", { sessionId })) {
+            throw new Error("Approval unavailable for this session");
+          }
           return;
         }
 
@@ -202,27 +249,60 @@ export async function startGatewayServer(params: {
           const text = String(msg.text ?? "").trim();
           if (!text) return;
           const requestedSessionId = typeof msg.sessionId === "string" ? msg.sessionId : undefined;
-          const sess =
-            (requestedSessionId ? store.getSession(requestedSessionId) : undefined) ??
-            store.getOrCreateBoundSession({
-              channelId: "webchat",
-              peerId: "default",
-              model: config.llm.model
+          const sess = getWebSession(requestedSessionId ?? clients.get(ws) ?? defaultSession.id);
+          if (!sess) throw new Error("Unknown webchat session");
+          clients.set(ws, sess.id);
+          if (openClaw) {
+            const result = await runner.inSession(sess.id, async () => {
+              const startedAtMs = Date.now();
+              store.appendMessage({ sessionId: sess.id, role: "user", content: text });
+              const meta = { startedAtMs, iterationsUsed: 0, toolCallsExecuted: 0 };
+              let outcome;
+              try {
+                outcome = normalizeRunTerminalOutcome({ ...meta, finalResponse: await openClaw.complete(sess.id, text) });
+              } catch (error) {
+                const timedOut = error instanceof Error && error.name === "TimeoutError";
+                outcome = normalizeRunTerminalOutcome({ ...meta, error, timedOut,
+                  finalResponse: timedOut ? "OpenClaw timed out. Check the upstream session before retrying." :
+                    error instanceof Error && error.message.startsWith("OpenClaw") ? error.message :
+                    "Could not reach OpenClaw. Check the gateway connection." });
+              }
+              store.appendMessage({ sessionId: sess.id, role: "assistant", content: outcome.finalResponse });
+              return { outcome, messages: store.getSessionMessages(sess.id) };
             });
+            broadcast({ type: "chat.completed", sessionId: sess.id, ...result }, sess.id);
+            broadcast({ type: "gateway.snapshot", state: buildSnapshot() });
+            return;
+          }
 
           if (text.startsWith("/")) {
             const sp = text.indexOf(" ");
             const cmd = (sp === -1 ? text.slice(1) : text.slice(1, sp)).toLowerCase();
             const argsText = sp === -1 ? "" : text.slice(sp + 1).trim();
-            store.appendMessage({ sessionId: sess.id, role: "user", content: text });
-            const cmdReply = await router.executeSlashCommand(sess.channelId, sess.peerId, cmd, argsText);
-            store.appendMessage({ sessionId: sess.id, role: "assistant", content: cmdReply });
+            // Approval is out-of-band: a live turn may be waiting on it.
+            if (cmd === "approve" || cmd === "deny") {
+              const reply = await router.executeSlashCommand(sess.channelId, sess.peerId, cmd, argsText);
+              ws.send(JSON.stringify({ type: "gateway.notice", message: reply }));
+              return;
+            }
+            const native = ["help", "new", "reset", "model", "memory", "search", "skills", "cron", "status"];
+            const skill = !native.includes(cmd) ? skills.readSkill(cmd) : undefined;
+            const cmdReply = skill
+              ? (await runner.runTurn({ sessionId: sess.id,
+                  userMessage: `Execute skill "${skill.name}":\n\n${skill.body}\n\nUser arguments: ${argsText || "(none)"}`
+                })).finalResponse
+              : await runner.inSession(sess.id, async () => {
+                  store.appendMessage({ sessionId: sess.id, role: "user", content: text });
+                  const reply = await router.executeSlashCommand(sess.channelId, sess.peerId, cmd, argsText);
+                  store.appendMessage({ sessionId: sess.id, role: "assistant", content: reply });
+                  return reply;
+                });
             broadcast({
               type: "chat.completed",
               sessionId: sess.id,
               outcome: { status: "completed", finalResponse: cmdReply },
               messages: store.getSessionMessages(sess.id)
-            });
+            }, sess.id);
             broadcast({ type: "gateway.snapshot", state: buildSnapshot() });
             return;
           }
@@ -236,7 +316,7 @@ export async function startGatewayServer(params: {
             sessionId: sess.id,
             outcome,
             messages: store.getSessionMessages(sess.id)
-          });
+          }, sess.id);
           broadcast({ type: "gateway.snapshot", state: buildSnapshot() });
         }
       } catch (wsErr) {
@@ -250,7 +330,6 @@ export async function startGatewayServer(params: {
   cron.start();
 
   const desiredPort = params.portOverride ?? config.gateway.port;
-  const host = config.gateway.host;
 
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once("error", rejectListen);
@@ -276,7 +355,7 @@ export async function startGatewayServer(params: {
       cron.stop();
       await router.stopAll();
       mcp.closeAll();
-      for (const ws of clients) ws.close();
+      for (const ws of clients.keys()) ws.close();
       wss.close();
       await new Promise<void>((r) => server.close(() => r()));
       store.close();
@@ -298,6 +377,8 @@ async function handleHttpRequest(
     slack: SlackAdapter;
     whatsapp: WhatsAppAdapter;
     uiPublicDir: string;
+    getWebSession: (id: string) => ReturnType<SqliteStore["getSession"]>;
+    createWebSession: (title?: string, model?: string) => ReturnType<SqliteStore["createSession"]>;
     buildSnapshot: () => Record<string, unknown>;
     broadcast: (payload: Record<string, unknown>) => void;
   }
@@ -318,18 +399,20 @@ async function handleHttpRequest(
   const sessMsgMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/messages$/);
   if (method === "GET" && sessMsgMatch) {
     const id = decodeURIComponent(sessMsgMatch[1]);
+    if (!ctx.getWebSession(id)) {
+      sendJson(res, 404, { error: "Unknown webchat session" });
+      return;
+    }
     sendJson(res, 200, { messages: ctx.store.getSessionMessages(id) });
     return;
   }
 
   if (method === "POST" && url.pathname === "/api/sessions") {
     const body = await readJsonBody(req);
-    const created = ctx.store.createSession({
-      channelId: "webchat",
-      peerId: `web_${Date.now().toString(36)}`,
-      model: typeof body.model === "string" && body.model ? body.model : ctx.config.llm.model,
-      title: typeof body.title === "string" && body.title ? body.title : "New Conversation"
-    });
+    const created = ctx.createWebSession(
+      typeof body.title === "string" ? body.title : undefined,
+      typeof body.model === "string" ? body.model : undefined
+    );
     ctx.broadcast({ type: "gateway.snapshot", state: ctx.buildSnapshot() });
     sendJson(res, 201, { session: created });
     return;
@@ -466,7 +549,8 @@ async function handleHttpRequest(
     const ok = ctx.approvals.resolveApproval(
       decodeURIComponent(aprMatch[1]),
       String(body.decision ?? "deny") as ApprovalDecision,
-      "rest-api"
+      "rest-api",
+      { channelId: "webchat", sessionId: String(body.sessionId ?? "") }
     );
     sendJson(res, 200, { resolved: ok });
     return;

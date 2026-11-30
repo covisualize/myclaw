@@ -85,6 +85,10 @@ class SecureSettingsStore(context: Context) {
         get() = prefs.getString("gateway_ws_url", "ws://10.0.2.2:18789/ws") ?: "ws://10.0.2.2:18789/ws"
         set(value) = prefs.edit().putString("gateway_ws_url", value.trim()).apply()
 
+    var gatewayToken: String
+        get() = prefs.getString("gateway_token", "") ?: ""
+        set(value) = prefs.edit().putString("gateway_token", value.trim()).apply()
+
     var ttsEnabled: Boolean
         get() = prefs.getBoolean("tts_enabled", false)
         set(value) = prefs.edit().putBoolean("tts_enabled", value).apply()

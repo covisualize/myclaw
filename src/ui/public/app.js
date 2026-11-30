@@ -16,6 +16,7 @@ function connectWebSocket() {
   ws.addEventListener("open", () => {
     $("wsDot").classList.add("online");
     $("wsStatusText").textContent = "Gateway Connected";
+    if (state.activeSessionId) loadSessionMessages(state.activeSessionId);
   });
 
   ws.addEventListener("close", () => {
@@ -28,11 +29,12 @@ function connectWebSocket() {
     const pkt = JSON.parse(ev.data);
     if (pkt.type === "gateway.snapshot") {
       state.snapshot = pkt.state;
+      state.pendingApprovals.clear();
       for (const req of pkt.state.pendingApprovals || []) {
         state.pendingApprovals.set(req.id, req);
       }
       if (!state.activeSessionId && pkt.state.sessions?.length) {
-        state.activeSessionId = pkt.state.sessions[0].id;
+        state.activeSessionId = pkt.state.defaultSessionId || pkt.state.sessions[0].id;
         void loadSessionMessages(state.activeSessionId);
       }
       renderSnapshot();
@@ -48,7 +50,11 @@ function connectWebSocket() {
     } else if (pkt.type === "chat.tool_end" && pkt.sessionId === state.activeSessionId) {
       const box = $("liveActivity");
       box.textContent = `✓ ${pkt.toolName}: ${pkt.preview}`;
-    } else if (pkt.type === "chat.completed") {
+    } else if (pkt.type === "gateway.error" || pkt.type === "gateway.notice") {
+      const box = $("liveActivity");
+      box.classList.remove("hidden");
+      box.textContent = pkt.error || pkt.message;
+    } else if (pkt.type === "chat.completed" || pkt.type === "session.history") {
       $("liveActivity").classList.add("hidden");
       if (pkt.sessionId === state.activeSessionId) {
         state.messages = pkt.messages || [];
@@ -68,16 +74,16 @@ function connectWebSocket() {
   });
 }
 
-async function loadSessionMessages(sessionId) {
-  const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages`);
-  const data = await resp.json();
-  state.messages = data.messages || [];
-  renderChat();
+function loadSessionMessages(sessionId) {
+  if (state.ws?.readyState === WebSocket.OPEN) {
+    state.ws.send(JSON.stringify({ type: "session.watch", sessionId }));
+  }
+  renderApprovals();
 }
 
 function renderApprovals() {
   const banner = $("approvalBanner");
-  const list = Array.from(state.pendingApprovals.values());
+  const list = Array.from(state.pendingApprovals.values()).filter(req => req.sessionId === state.activeSessionId);
   if (list.length === 0) {
     banner.classList.add("hidden");
     banner.innerHTML = "";

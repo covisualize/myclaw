@@ -46,3 +46,37 @@ npm run build
 ./bin/myclaw.mjs chat      # Interactive terminal TUI
 ./bin/myclaw.mjs gateway   # HTTP/WS Gateway + Web Control UI (port 18789)
 ```
+
+### Gateway access and reconnects
+
+The gateway binds to loopback. Tokenless access is for a trusted development
+machine; never forward that listener without authentication. On a real phone,
+use a private TLS proxy, set a strong `MYCLAW_GATEWAY_TOKEN` (at least 32 URL-safe
+characters) for the gateway, and enter the matching token and `wss://…/ws` in
+Android. Preserve the Authorization header and do not log it. Token mode
+protects the control HTTP and WebSocket routes. The built-in browser UI in
+token mode needs an authenticated proxy that supplies the header for both
+HTTP and WebSocket requests. Signed messaging webhooks retain provider auth.
+
+Bridge mode keeps the draft if disconnected and never silently changes engines.
+The built-in offline provider is a rules-based helper, not an on-device LLM.
+
+### Use the actual OpenClaw harness
+
+This optional adapter follows
+[covisualize/openclaw at `8d67c409`](https://github.com/covisualize/openclaw/blob/8d67c40939bed439a968b44185dd1b06df40619a/docs/gateway/openai-http-api.md).
+Run the fork separately on the same machine on another loopback port, for
+example 18790, with bearer authentication and
+`gateway.http.endpoints.chatCompletions.enabled=true`. Its bearer is operator
+authority: start with a dedicated OpenClaw profile and restrict its tools before
+connecting it. Do not expose that listener publicly.
+
+Set `MYCLAW_OPENCLAW_URL=http://127.0.0.1:18790` and give the fork's bearer to
+the MyClaw **server only** as `MYCLAW_OPENCLAW_TOKEN`. Use a different
+`MYCLAW_GATEWAY_TOKEN` for Android. Android Bridge and Web UI chat then forward
+each new turn under a stable separated session identity, leaving prompts,
+context and tools to OpenClaw. MyClaw mirrors visible text, does not replay
+the transcript to OpenClaw, and does not fall back if a request fails. Existing
+native chat histories remain separate. Approval handling stays on the OpenClaw
+side; its tool progress and approval prompts are not mirrored. Cron, messaging
+channels and standalone phone mode still use MyClaw's native paths.

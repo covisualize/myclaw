@@ -65,7 +65,8 @@ export class ChannelRouter implements CronDeliverySink {
       const ok = this.approvals.resolveApproval(
         env.approvalId,
         env.decision,
-        `${env.channelId}:${env.senderId}`
+        `${env.channelId}:${env.senderId}`,
+        { channelId: env.channelId, peerId: env.peerId }
       );
       const reply = ok
         ? `Resolved approval \`${env.approvalId}\` -> **${env.decision}**.`
@@ -196,14 +197,14 @@ export class ChannelRouter implements CronDeliverySink {
         const [id, flag] = argsText.split(/\s+/);
         if (!id) return "Usage: `/approve <approval_id> [prefix]`";
         const decision = flag === "prefix" ? "allow_prefix" : "allow_once";
-        const ok = this.approvals.resolveApproval(id, decision, `${channelId}:${peerId}`);
+        const ok = this.approvals.resolveApproval(id, decision, `${channelId}:${peerId}`, { channelId, peerId });
         return ok ? `Approved \`${id}\` (${decision}).` : `Approval \`${id}\` not found or expired.`;
       }
 
       case "deny": {
         const id = argsText.trim();
         if (!id) return "Usage: `/deny <approval_id>`";
-        const ok = this.approvals.resolveApproval(id, "deny", `${channelId}:${peerId}`);
+        const ok = this.approvals.resolveApproval(id, "deny", `${channelId}:${peerId}`, { channelId, peerId });
         return ok ? `Denied \`${id}\`.` : `Approval \`${id}\` not found or expired.`;
       }
 

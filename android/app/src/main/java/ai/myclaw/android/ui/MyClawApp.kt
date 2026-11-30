@@ -223,7 +223,7 @@ fun MyClawApp(
                     )
                 }
 
-                val activeMessages = if (ui.engineMode == EngineMode.GATEWAY_BRIDGE && gwConnected) {
+                val activeMessages = if (ui.engineMode == EngineMode.GATEWAY_BRIDGE) {
                     remoteMsgs
                 } else {
                     ui.messages
@@ -236,8 +236,7 @@ fun MyClawApp(
                         draft = draftText,
                         onDraftChange = { draftText = it },
                         onSend = {
-                            vm.sendUserMessage(draftText)
-                            draftText = ""
+                            if (vm.sendUserMessage(draftText)) draftText = ""
                         },
                         onQuickPrompt = { vm.sendUserMessage(it) },
                         onVoiceClick = {
@@ -745,6 +744,7 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
     var braveKey by remember { mutableStateOf(s.braveApiKey) }
     var mcpUrl by remember { mutableStateOf(s.mcpHttpUrl) }
     var gatewayUrl by remember { mutableStateOf(s.gatewayWsUrl) }
+    var gatewayToken by remember { mutableStateOf(s.gatewayToken) }
     var tts by remember { mutableStateOf(s.ttsEnabled) }
     var pkceCodeDraft by remember { mutableStateOf("") }
     var savedBanner by remember { mutableStateOf(false) }
@@ -811,6 +811,13 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                         value = gatewayUrl,
                         onValueChange = { gatewayUrl = it },
                         label = { Text("MyClaw Gateway WebSocket URL") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = gatewayToken,
+                        onValueChange = { gatewayToken = it },
+                        label = { Text("Gateway operator token (remote wss://)") },
+                        visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text("Gateway Status: $gwStatus", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1492,6 +1499,7 @@ private fun SettingsTab(ui: UiSnapshot, vm: MyClawViewModel, gwStatus: String) {
                             braveKey = braveKey,
                             mcpUrl = mcpUrl,
                             gatewayUrl = gatewayUrl,
+                            gatewayToken = gatewayToken,
                             ttsEnabled = tts
                         )
                         savedBanner = true

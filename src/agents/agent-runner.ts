@@ -27,6 +27,15 @@ export class SharedIterationBudget {
   }
 }
 
+interface AgentTurn {
+    sessionId: string;
+    userMessage: string;
+    isSubagent?: boolean;
+    roleOverride?: string;
+    sharedBudget?: SharedIterationBudget;
+    events?: AgentRunEvents;
+  }
+
 export interface AgentRunEvents {
   onToken?: (delta: string) => void;
   onToolStart?: (toolName: string, args: Record<string, unknown>) => void;
@@ -42,6 +51,7 @@ export interface AgentRunEvents {
  * - Shares IterationBudget with delegated parallel subagents.
  */
 export class AgentRunner extends EventEmitter implements SubagentDelegateHandler, CronAgentExecutor {
+  private readonly lanes = new Map<string, Promise<void>>();
   private readonly sessionSystemPrompts = new Map<string, string>();
 
   constructor(
@@ -83,15 +93,27 @@ export class AgentRunner extends EventEmitter implements SubagentDelegateHandler
     return frozen;
   }
 
-  public async runTurn(params: {
-    sessionId: string;
-    userMessage: string;
-    isSubagent?: boolean;
-    roleOverride?: string;
-    sharedBudget?: SharedIterationBudget;
-    events?: AgentRunEvents;
-  }): Promise<AgentRunTerminalOutcome> {
+  public async inSession<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const prev = this.lanes.get(id) ?? Promise.resolve();
+    const result = prev.then(work);
+    const tail = result.then(() => undefined, () => undefined);
+    this.lanes.set(id, tail);
+    try {
+      return await result;
+    } finally {
+      if (this.lanes.get(id) === tail) this.lanes.delete(id);
+    }
+  }
+
+  public runTurn(params: AgentTurn): Promise<AgentRunTerminalOutcome> {
+    return this.inSession(params.sessionId, () => this.runTurnExclusive(params));
+  }
+
+  private async runTurnExclusive(params: AgentTurn): Promise<AgentRunTerminalOutcome> {
     const startedAtMs = Date.now();
+    if (params.events?.signal?.aborted) {
+      return normalizeRunTerminalOutcome({ cancelled: true, iterationsUsed: 0, toolCallsExecuted: 0, startedAtMs });
+    }
     const budget = params.sharedBudget ?? new SharedIterationBudget(this.config.llm.maxIterations);
     let iterationsUsed = 0;
     let toolCallsExecuted = 0;

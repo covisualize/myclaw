@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,6 +40,8 @@ class OnDeviceAgentRunner(
     private val tools: PhoneToolRegistry
 ) : SubagentExecutor {
 
+    private data class SessionLane(val mutex: Mutex = Mutex(), var users: Int = 0)
+    private val sessionLocks = ConcurrentHashMap<String, SessionLane>()
     private val frozenPrompts = ConcurrentHashMap<String, String>()
 
     fun getFrozenSystemPrompt(sessionId: String, roleNote: String? = null): String {
@@ -55,6 +59,32 @@ class OnDeviceAgentRunner(
     }
 
     suspend fun runTurn(
+        sessionId: String,
+        userMessage: String,
+        isSubagent: Boolean = false,
+        roleNote: String? = null,
+        sharedBudget: SharedIterationBudget? = null,
+        onToolActivity: ((String) -> Unit)? = null
+    ): RunTerminalOutcome {
+        val lane = sessionLocks.compute(sessionId) { _, current ->
+            (current ?: SessionLane()).also { it.users += 1 }
+        }!!
+        try {
+            return lane.mutex.withLock {
+                runTurnExclusive(sessionId, userMessage, isSubagent, roleNote, sharedBudget, onToolActivity)
+            }
+        } finally {
+            sessionLocks.compute(sessionId) { _, current ->
+                if (current !== lane) current else {
+                    lane.users -= 1
+                    lane.takeIf { it.users > 0 }
+                }
+            }
+        }
+    }
+
+
+    private suspend fun runTurnExclusive(
         sessionId: String,
         userMessage: String,
         isSubagent: Boolean = false,

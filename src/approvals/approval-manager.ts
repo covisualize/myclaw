@@ -159,9 +159,16 @@ export class ApprovalManager extends EventEmitter {
     };
   }
 
-  public resolveApproval(id: string, decision: ApprovalDecision, actor = "operator"): boolean {
+  public resolveApproval(id: string, decision: ApprovalDecision, actor = "operator", scope?: { sessionId?: string; channelId?: string; peerId?: string }): boolean {
     const entry = this.pending.get(id);
-    if (!entry) return false;
+    if (!entry || !["allow_once", "allow_prefix", "deny"].includes(decision)) return false;
+    if (scope) {
+      const session = this.store.getSession(entry.request.sessionId);
+      if (!session ||
+          (scope.sessionId !== undefined && session.id !== scope.sessionId) ||
+          (scope.channelId !== undefined && session.channelId !== scope.channelId) ||
+          (scope.peerId !== undefined && session.peerId !== scope.peerId)) return false;
+    }
     clearTimeout(entry.timer);
     this.pending.delete(id);
 

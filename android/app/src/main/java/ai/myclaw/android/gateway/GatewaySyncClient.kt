@@ -16,11 +16,13 @@ import java.util.concurrent.TimeUnit
 
 class GatewaySyncClient {
     private val http = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
         .pingInterval(20, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    private var ws: WebSocket? = null
+    @Volatile private var ws: WebSocket? = null
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
@@ -34,18 +36,36 @@ class GatewaySyncClient {
     private val _remoteApprovals = MutableStateFlow<List<PendingApproval>>(emptyList())
     val remoteApprovals: StateFlow<List<PendingApproval>> = _remoteApprovals.asStateFlow()
 
+    private var awaitingInitialHistory = true
+    private var gatewayIdentity: String? = null
     private var remoteSessionId: String? = null
 
-    fun connect(wsUrl: String) {
+    @Synchronized
+    fun connect(wsUrl: String, token: String = "") {
         disconnect()
+        awaitingInitialHistory = true
         val clean = wsUrl.trim()
         if (clean.isBlank()) {
             _statusDetail.value = "Empty Gateway URL"
             return
         }
-        _statusDetail.value = "Connecting to $clean…"
-        val req = runCatching { Request.Builder().url(clean).build() }.getOrElse { err ->
-            _statusDetail.value = "Invalid URL: ${err.message}"
+        if (token.isNotBlank() && !clean.startsWith("wss://", ignoreCase = true)) {
+            _statusDetail.value = "A gateway token requires a wss:// URL"
+            return
+        }
+        if (gatewayIdentity != clean) {
+            gatewayIdentity = clean
+            remoteSessionId = null
+            _remoteMessages.value = emptyList()
+            _remoteApprovals.value = emptyList()
+        }
+        _statusDetail.value = "Connecting to gateway…"
+        val req = runCatching {
+            Request.Builder().url(clean).apply {
+                if (token.isNotBlank()) header("Authorization", "Bearer ${token.trim()}")
+            }.build()
+        }.getOrElse {
+            _statusDetail.value = "Invalid gateway URL"
             return
         }
 
@@ -53,50 +73,61 @@ class GatewaySyncClient {
             req,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    _connected.value = true
-                    _statusDetail.value = "Connected ($clean)"
+                    synchronized(this@GatewaySyncClient) {
+                        if (ws !== webSocket) return
+                        _connected.value = true
+                        _statusDetail.value = "Connected"
+                    }
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    runCatching { handlePacket(JSONObject(text)) }
+                    synchronized(this@GatewaySyncClient) {
+                        if (ws === webSocket) runCatching { handlePacket(JSONObject(text)) }
+                    }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    _connected.value = false
-                    _statusDetail.value = "Closed ($code)"
+                    webSocket.close(code, null)
+                    synchronized(this@GatewaySyncClient) {
+                        if (ws !== webSocket) return
+                        _connected.value = false
+                        _statusDetail.value = "Closed ($code)"
+                    }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    _connected.value = false
-                    _statusDetail.value = "Error: ${t.message ?: t::class.simpleName}"
+                    synchronized(this@GatewaySyncClient) {
+                        if (ws !== webSocket) return
+                        _connected.value = false
+                        _statusDetail.value = "Connection failed" + (response?.let { " (HTTP ${it.code})" } ?: "")
+                    }
                 }
             }
         )
     }
 
+    @Synchronized
     fun disconnect() {
-        ws?.close(1000, "client disconnect")
+        val previous = ws
         ws = null
+        previous?.close(1000, "client disconnect")
         _connected.value = false
         _statusDetail.value = "Disconnected"
     }
 
-    fun sendChat(text: String) {
-        val current = _remoteMessages.value.toMutableList()
-        current += ChatMessage(
-            id = "local_${System.currentTimeMillis()}",
-            sessionId = remoteSessionId ?: "default",
-            seq = current.size + 1,
-            role = "user",
-            content = text
+    @Synchronized
+    fun sendChat(text: String): Boolean {
+        val socket = ws ?: return false
+        val id = remoteSessionId ?: return false
+        if (!_connected.value) return false
+        val pkt = JSONObject().put("type", "chat.send").put("text", text).put("sessionId", id)
+        if (!socket.send(pkt.toString())) return false
+        val current = _remoteMessages.value
+        _remoteMessages.value = current + ChatMessage(
+            id = "local_${System.nanoTime()}", sessionId = id, seq = current.size + 1,
+            role = "user", content = text
         )
-        _remoteMessages.value = current
-
-        val pkt = JSONObject()
-            .put("type", "chat.send")
-            .put("text", text)
-            .apply { if (remoteSessionId != null) put("sessionId", remoteSessionId) }
-        ws?.send(pkt.toString())
+        return true
     }
 
     fun resolveRemoteApproval(approvalId: String, decision: ApprovalDecision) {
@@ -105,22 +136,30 @@ class GatewaySyncClient {
             .put("approvalId", approvalId)
             .put("decision", decision.wire)
         ws?.send(pkt.toString())
-        _remoteApprovals.value = _remoteApprovals.value.filterNot { it.id == approvalId }
     }
 
     private fun handlePacket(pkt: JSONObject) {
         when (pkt.optString("type")) {
             "gateway.snapshot" -> {
                 val state = pkt.optJSONObject("state") ?: return
-                val sessions = state.optJSONArray("sessions")
-                if (sessions != null && sessions.length() > 0 && remoteSessionId == null) {
-                    remoteSessionId = sessions.getJSONObject(0).optString("id")
+                val stableId = state.optString("defaultSessionId").takeIf { it.isNotBlank() }
+                if (stableId != null && remoteSessionId != stableId) {
+                    remoteSessionId = stableId
+                    awaitingInitialHistory = true
+                    _remoteMessages.value = emptyList()
+                }
+                remoteSessionId?.let { id ->
+                    if (awaitingInitialHistory) {
+                        ws?.send(JSONObject().put("type", "session.watch").put("sessionId", id).toString())
+                        awaitingInitialHistory = false
+                    }
                 }
                 val aprArr = state.optJSONArray("pendingApprovals")
                 if (aprArr != null) {
                     val list = mutableListOf<PendingApproval>()
                     for (i in 0 until aprArr.length()) {
                         val a = aprArr.getJSONObject(i)
+                        if (a.optString("sessionId") != remoteSessionId) continue
                         list += PendingApproval(
                             id = a.optString("id"),
                             source = "gateway",
@@ -135,6 +174,7 @@ class GatewaySyncClient {
 
             "approval.requested" -> {
                 val r = pkt.optJSONObject("request") ?: return
+                if (r.optString("sessionId") != remoteSessionId) return
                 val item = PendingApproval(
                     id = r.optString("id"),
                     source = "gateway",
@@ -150,8 +190,10 @@ class GatewaySyncClient {
                 _remoteApprovals.value = _remoteApprovals.value.filterNot { it.id == id }
             }
 
-            "chat.completed" -> {
-                remoteSessionId = pkt.optString("sessionId", remoteSessionId ?: "default")
+            "gateway.error" -> _statusDetail.value = pkt.optString("error", "Gateway request failed")
+            "gateway.notice" -> _statusDetail.value = pkt.optString("message", "Gateway notice")
+            "chat.completed", "session.history" -> {
+                if (pkt.optString("sessionId") != remoteSessionId) return
                 val arr = pkt.optJSONArray("messages") ?: return
                 val msgs = mutableListOf<ChatMessage>()
                 for (i in 0 until arr.length()) {

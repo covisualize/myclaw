@@ -90,7 +90,7 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
     init {
         refreshAll()
         if (container.settings.engineMode == EngineMode.GATEWAY_BRIDGE) {
-            container.gatewayClient.connect(container.settings.gatewayWsUrl)
+            container.gatewayClient.connect(container.settings.gatewayWsUrl, container.settings.gatewayToken)
         }
     }
 
@@ -147,13 +147,17 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
         refreshAll(selectSessionId = id)
     }
 
-    fun sendUserMessage(text: String) {
+    fun sendUserMessage(text: String): Boolean {
         val clean = text.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) return false
 
-        if (container.settings.engineMode == EngineMode.GATEWAY_BRIDGE && container.gatewayClient.connected.value) {
-            container.gatewayClient.sendChat(clean)
-            return
+        if (container.settings.engineMode == EngineMode.GATEWAY_BRIDGE) {
+            if (!container.gatewayClient.sendChat(clean)) {
+                _ui.value = _ui.value.copy(liveActivity = "Gateway disconnected. Reconnect or select On-Device mode explicitly.")
+                return false
+            }
+            _ui.value = _ui.value.copy(liveActivity = null)
+            return true
         }
 
         val sessId = _ui.value.activeSessionId
@@ -173,6 +177,7 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
                 onSpeakReply?.invoke(outcome.finalResponse)
             }
         }
+        return true
     }
 
     fun resolveApproval(req: PendingApproval, decision: ApprovalDecision) {
@@ -720,6 +725,7 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
         braveKey: String,
         mcpUrl: String,
         gatewayUrl: String,
+        gatewayToken: String,
         ttsEnabled: Boolean
     ) {
         container.settings.engineMode = engineMode
@@ -738,10 +744,11 @@ class MyClawViewModel(val container: AppContainer) : ViewModel() {
         container.settings.braveApiKey = braveKey
         container.settings.mcpHttpUrl = mcpUrl
         container.settings.gatewayWsUrl = gatewayUrl
+        container.settings.gatewayToken = gatewayToken
         container.settings.ttsEnabled = ttsEnabled
 
         if (engineMode == EngineMode.GATEWAY_BRIDGE) {
-            container.gatewayClient.connect(gatewayUrl)
+            container.gatewayClient.connect(gatewayUrl, gatewayToken)
         } else {
             container.gatewayClient.disconnect()
         }
